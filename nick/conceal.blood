@@ -1,0 +1,101 @@
+namespace nick
+
+pub struct Picture {
+    pub width: i64
+    pub height: i64
+    pub rgba: Vec<u8>
+}
+
+pub fn Picture.blank(width: i64, height: i64) -> Picture requires width >= 0 && height >= 0 {
+    Picture { width, height, rgba: Vec.filled<u8>((width * height * 4).to_u64(), 0) }
+}
+
+pub fn Picture.bounds(p: Picture) -> Area { Area { x: 0, y: 0, w: p.width, h: p.height } }
+
+pub fn Picture.part(p: Picture, a: Area) -> Picture requires a.clipped(p.bounds()) == a {
+    let out = Picture.blank(a.w, a.h)
+    for y in 0..a.h {
+        let from = offset_of(p, a.x, a.y + y)
+        let to = offset_of(out, 0, y)
+        let wide = (a.w * 4).to_u64()
+        for i in 0..wide { out.rgba[to + i] = p.rgba[from + i] }
+    }
+    out
+}
+
+priv fn offset_of(p: Picture, x: i64, y: i64) -> u64 { ((y * p.width + x) * 4).to_u64() }
+
+priv fn ring_color(p: Picture, a: Area) -> (u64, u64, u64) {
+    let sum: [u64; 3] = [0, 0, 0]
+    let n: u64 = 0
+    let ring = Area { x: a.x - 1, y: a.y - 1, w: a.w + 2, h: a.h + 2 }.clipped(p.bounds())
+    for y in ring.y..ring.bottom() {
+        let edge_row = y < a.y || y >= a.bottom()
+        for x in ring.x..ring.right() {
+            if !edge_row && x >= a.x && x < a.right() { continue }
+            let at = offset_of(p, x, y)
+            for c in 0..3 { sum[c] += p.rgba[at + c].to_u64() }
+            n += 1
+        }
+    }
+    if n == 0 { (128, 128, 128) } else { (sum[0] / n, sum[1] / n, sum[2] / n) }
+}
+
+@overflow(wrap)
+priv fn pattern(cx: i64, cy: i64) -> u64 {
+    let h: u64 = cx.to_u64() * 0x9E3779B97F4A7C15 + cy.to_u64() * 0xC2B2AE3D27D4EB4F
+    (h ^ (h >> 29)) * 0xBF58476D1CE4E5B9 >> 56
+}
+
+priv fn soft_pattern(x: i64, y: i64, cell: i64) -> u64 {
+    let cx = x / cell
+    let cy = y / cell
+    let fx = (x % cell).to_u64()
+    let fy = (y % cell).to_u64()
+    let one = cell.to_u64()
+    let top = pattern(cx, cy) * (one - fx) + pattern(cx + 1, cy) * fx
+    let low = pattern(cx, cy + 1) * (one - fx) + pattern(cx + 1, cy + 1) * fx
+    (top * (one - fy) + low * fy) / (one * one)
+}
+
+pub fn Picture.conceal(mut p: Picture, area: Area) {
+    let a = area.clipped(p.bounds())
+    if a.is_empty() { return }
+    let (r, g, b) = ring_color(p, a)
+    let ink: u64 = if r + g + b > 384 { 0 } else { 255 }
+    let cell = std.num.max(a.h / 3, 3)
+    for y in a.y..a.bottom() {
+        for x in a.x..a.right() {
+            let mix = soft_pattern(x - a.x, y - a.y, cell) * 45 / 100
+            let at = offset_of(p, x, y)
+            p.rgba[at] = ((r * (255 - mix) + ink * mix) / 255).to_u8()
+            p.rgba[at + 1] = ((g * (255 - mix) + ink * mix) / 255).to_u8()
+            p.rgba[at + 2] = ((b * (255 - mix) + ink * mix) / 255).to_u8()
+        }
+    }
+}
+
+pub fn Picture.round_corners(mut p: Picture, radius: i64) {
+    let r = std.num.min(radius, std.num.min(p.width, p.height) / 2)
+    for y in 0..p.height {
+        for x in 0..p.width {
+            let dx = std.num.max(std.num.max(r - x, x - (p.width - 1 - r)), 0)
+            let dy = std.num.max(std.num.max(r - y, y - (p.height - 1 - r)), 0)
+            if dx * dx + dy * dy > r * r { p.rgba[offset_of(p, x, y) + 3] = 0 }
+        }
+    }
+}
+
+pub fn Picture.keep_rows(mut p: Picture, rows: [Area], pad: i64) {
+    for y in 0..p.height {
+        let row: u64 = 0
+        while row + 1 < rows.len() && y * 2 >= rows[row].bottom() + rows[row + 1].y { row += 1 }
+        for x in 0..p.width {
+            if x < rows[row].x - pad || x >= rows[row].right() + pad { p.rgba[offset_of(p, x, y) + 3] = 0 }
+        }
+    }
+}
+
+pub fn Picture.cut_out(mut p: Picture, alpha: [u8]) {
+    for i in 0..std.num.min(alpha.len(), p.rgba.len() / 4) { p.rgba[i * 4 + 3] = alpha[i] }
+}

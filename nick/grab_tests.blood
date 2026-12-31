@@ -1,0 +1,218 @@
+namespace nick
+
+priv fn line_at(text: str, y: i64) -> Line { spread_line(text, y, 6) }
+
+priv fn spread_line(text: str, y: i64, gap: i64) -> Line {
+    let words: Vec<Word> = []
+    let x: i64 = 40
+    for part in text.split(" ") {
+        let w = part.len().to_i64() * 10
+        if !part.is_empty() { words.push(Word { text: part.clone(), area: Area { x, y, w, h: 18 } }) }
+        x += w + gap
+    }
+    Line.from_words(move words)
+}
+
+priv const FRAME: FrameId = FrameId { turn: 1, display: 0 }
+
+priv fn page_of(lines: [Line]) -> Page { Page.read(FRAME, lines, lines, []) }
+
+priv fn cutout(move picture: Picture) -> Cutout { Cutout { frame: FRAME, at: Pixel { x: 0, y: 0 }, picture } }
+
+priv fn digits_in(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes { if b >= '0' && b <= '9' { out.push_byte(b) } }
+    out
+}
+
+priv fn has_bytes(bytes: [u8], needle: str) -> bool { std.bytes.find(bytes, 0, bytes.len(), needle) < bytes.len() }
+
+test "no text format carries a card number or an address, even one split between cells or words" {
+    verify.property(seed: 71, trials: 1500) { mut t =>
+        let digits = draw_card(mut t)
+        let card = printed(digits, [" ", "", "-"][t.pick(3)])
+        let email = draw_email(mut t)
+        let gap = [6i64, 9, 14, 24][t.pick(4)]
+        let lines = [spread_line("Card $card ok", 40, gap), spread_line("Mail $email now", 66, gap)]
+        let cells: Vec<Cell> = []
+        for row in 0..2u64 {
+            for column in 0..lines[row].words.len() {
+                let w = lines[row].words[column]
+                cells.push(Cell { text: w.text.clone(), row, column, area: w.area })
+            }
+        }
+        let whole = printed(digits, "")
+        let safe = true
+        let page = page_of(lines)
+        let grid = Page.read(FRAME, [], [], [cells])
+        let made: Vec<Grab> = []
+        let index: u64 = 0
+        while Grab.from_block(page, index, .Whole) is .Some(grab) {
+            made.push(grab)
+            index += 1
+        }
+        let hidden: u64 = 0
+        for grab in made { hidden += grab.hidden() }
+        let .Some(table) = Grab.from_table(grid, 0, .Whole) else { return false }
+        if hidden == 0 || table.hidden() == 0 { safe = false }
+        made.push(table)
+        for grab in made {
+            for f in grab.flavors() {
+                if digits_in(f.bytes).contains(whole) || digits_in(f.bytes).contains(whole[whole.len() - 4..]) { safe = false }
+                if has_bytes(f.bytes, "@") { safe = false }
+            }
+        }
+        safe
+    }
+}
+
+test "a picture is the same file whatever private pixels it covered, and holds no text or metadata" {
+    verify.property(seed: 72, trials: 60) { mut t =>
+        let card = printed(draw_card(mut t), " ")
+        let page = page_of([line_at("Card $card", 20)])
+        let cut = Picture.blank(260, 60)
+        for i in 0..cut.rgba.len() { cut.rgba[i] = if i % 4 == 3 { 255 } else { (i / 97 % 256).to_u8() } }
+        let other = cut.clone()
+        let word = line_at("Card $card", 20).area
+        for y in word.y..word.bottom() {
+            for x in 95..std.num.min(word.right(), 260) { other.rgba[((y * 260 + x) * 4).to_u64()] = t.pick(256).to_u8() }
+        }
+        let .Some(a) = Grab.from_cutout(cutout(move cut), page) else { return false }
+        let .Some(b) = Grab.from_cutout(cutout(move other), page) else { return false }
+        let png: [u8] = a.flavors()[0].bytes
+        let bare = !has_bytes(png, "tEXt") && !has_bytes(png, "iTXt") && !has_bytes(png, "zTXt") && !has_bytes(png, "eXIf")
+        a.hidden() > 0 && bare && a.flavors()[0].bytes == b.flavors()[0].bytes
+    }
+}
+
+test "the page behind a cut-out is not kept under its see-through pixels" {
+    let cut = Picture.blank(2, 1)
+    cut.rgba = [10, 20, 30, 0, 40, 50, 60, 255]
+    let grab = Grab.from_cutout(cutout(move cut), page_of([])).get()?
+    let back = image.png_decode(grab.flavors()[0].bytes, image.Caps {}, .Libpng)?
+    assert back.pixels == [0, 0, 0, 0, 40, 50, 60, 255]
+}
+
+test "a table grab offers rows, html and plain text, in that order" {
+    let cells: Vec<Cell> = [Cell { text: "a", row: 0, column: 0 }, Cell { text: "b", row: 1, column: 1 }]
+    let grab = Grab.from_table(Page.read(FRAME, [], [], [cells]), 0, .Whole).get()?
+    assert [f.flavor for f in grab.flavors()] == [Flavor.Tsv, .Html, .Text]
+    assert grab.hidden() == 0
+}
+
+test "code without secrets is copied exactly" {
+    let lines = [line_at("let total = price", 40), line_at("let tax = total", 66)]
+    let grab = Grab.from_block(page_of(lines), 0, .Whole).get()?
+    assert grab.flavors()[0].bytes == std.bytes.of_str("let total = price\nlet tax = total")
+}
+
+test "a cut-out from another frame is refused" {
+    let old = Cutout { frame: FrameId { turn: 2, display: 0 }, at: Pixel { x: 0, y: 0 }, picture: Picture.blank(1, 1) }
+    let beside = Cutout { frame: FrameId { turn: 1, display: 1 }, at: Pixel { x: 0, y: 0 }, picture: Picture.blank(1, 1) }
+    assert Grab.from_cutout(move old, page_of([])).is_none()
+    assert Grab.from_cutout(move beside, page_of([])).is_none()
+}
+
+test "a private detail stays hidden when only the first reading saw it" {
+    let area = Area { x: 40, y: 40, w: 300, h: 26 }
+    let first = [Line.from_words([Word { text: "4111111111111111", area }])]
+    let worse = [Line.from_words([Word { text: "x4111111111111111", area }])]
+    let grab = Grab.from_block(Page.read(FRAME, first, worse, []), 0, .Whole).get()?
+    assert std.text.from_utf8_lossy(grab.flavors()[0].bytes) == HIDDEN
+}
+
+test "a line, a word, a row or a cell hides a private detail as well as the whole piece does" {
+    verify.property(seed: 73, trials: 1500) { mut t =>
+        let digits = draw_card(mut t)
+        let whole = printed(digits, "")
+        let lines = [line_at("Card ${printed(digits, " ")} ok", 40), line_at("Mail ${draw_email(mut t)} now", 66)]
+        let cells: Vec<Cell> = []
+        for row in 0..2u64 { for column in 0..lines[row].words.len() { cells.push(Cell { text: lines[row].words[column].text.clone(), row, column, area: lines[row].words[column].area }) } }
+        let at = Pixel { x: t.pick(400).to_i64(), y: 30 + t.pick(70).to_i64() }
+        let page = page_of(lines)
+        let grid = Page.read(FRAME, [], [], [cells])
+        let safe = true
+        for size in [Size.Line, .Word] {
+            let word = page.part_at(page.items()[0], size, at)
+            let cell = grid.part_at(grid.items()[0], size, at)
+            for made in [Grab.from_block(page, 0, word.part), Grab.from_table(grid, 0, cell.part)] {
+                let .Some(grab) = made else { return false }
+                for f in grab.flavors() {
+                    let seen = digits_in(f.bytes)
+                    if seen.len() >= 3 && whole.contains(seen) { safe = false }
+                    if has_bytes(f.bytes, "@") { safe = false }
+                }
+            }
+        }
+        safe
+    }
+}
+
+test "scrolling narrows a block to the line and then the word under the pointer, and grows back" {
+    let page = page_of([line_at("let total = price", 40), line_at("let tax = total", 66)])
+    let whole = page.items()[0]
+    let at = Pixel { x: 90, y: 70 }
+    let copied = [
+        std.text.from_utf8_lossy(Grab.from_block(page, 0, page.part_at(whole, size, at).part).get()?.flavors()[0].bytes)
+        for size in [Size.Line, .Word, .Paragraph, .Whole]
+    ]
+    assert copied == ["let tax = total", "tax", "let total = price\nlet tax = total", "let total = price\nlet tax = total"]
+}
+
+test "a row pastes as one row and a cell as its own text" {
+    let cells: Vec<Cell> = [
+        Cell { text: "a", row: 0, column: 0, area: Area { x: 0, y: 0, w: 9, h: 9 } }, Cell { text: "b", row: 0, column: 1, area: Area { x: 10, y: 0, w: 9, h: 9 } }
+        Cell { text: "c", row: 1, column: 0, area: Area { x: 0, y: 10, w: 9, h: 9 } }, Cell { text: "d", row: 1, column: 1, area: Area { x: 10, y: 10, w: 9, h: 9 } }
+    ]
+    let page = Page.read(FRAME, [], [], [cells])
+    let at = Pixel { x: 12, y: 12 }
+    let row = Grab.from_table(page, 0, page.part_at(page.items()[0], .Line, at).part).get()?
+    let cell = Grab.from_table(page, 0, page.part_at(page.items()[0], .Word, at).part).get()?
+    assert std.text.from_utf8_lossy(row.flavors()[0].bytes) == "c\td\n"
+    assert std.text.from_utf8_lossy(cell.flavors()[0].bytes) == "d"
+}
+
+test "an address in a cell does not vouch for a card number that was read badly beside it" {
+    let known = [Line.from_words([Word { text: "jane@example.com", area: Area { x: 40, y: 40, w: 190, h: 18 } }, Word { text: "4111111111111111", area: Area { x: 236, y: 40, w: 180, h: 18 } }])]
+    let cells: Vec<Cell> = []
+    for i in 0..4u64 {
+        let text = ["jane@example.com 41111l1111x11111", "b", "c", "d"][i]
+        let at = Area { x: 40 + (i % 2).to_i64() * 460, y: 40 + (i / 2).to_i64() * 40, w: if i == 0 { 400 } else { 20 }, h: 20 }
+        cells.push(Cell { text: text.clone(), row: i / 2, column: i % 2, row_span: 1, column_span: 1, area: at })
+    }
+    let page = Page.read(FRAME, known, [], [cells])
+    for part in [Slice.Whole, Slice.Cell { index: 0 }, Slice.Row { row: 0 }] {
+        for f in Grab.from_table(page, 0, part).get()?.flavors() { assert !has_bytes(f.bytes, "1111") }
+    }
+}
+
+priv fn row_in(is_code: bool, text: str, x: i64, y: i64) -> Line { if is_code { code_row(y, x, text) } else { row(x, y, text) } }
+
+test "a card number that wraps inside a column is hidden in every size and in a picture, in code and in prose" {
+    for is_code in [false, true] {
+        let left = [row_in(is_code, "please pay from 4111 1111", 0, 40), row_in(is_code, "1111 1111 today little willow", 0, 66)]
+        let far = std.num.max(left[0].area.right(), left[1].area.right()) + 24
+        let page = page_of([left[0].clone(), row_in(is_code, "other words stand in here", far, 40), left[1].clone(), row_in(is_code, "and go on below them", far, 66)])
+        for item in page.items() {
+            for size in [Size.Word, .Line, .Sentence, .Paragraph, .Whole] {
+                for line in left {
+                    for w in line.words {
+                        let part = page.part_at(item, size, w.area.middle())
+                        let .Some(grab) = Grab.from_block(page, item.id.to_u64(), part.part) else { continue }
+                        for f in grab.flavors() { assert !has_bytes(f.bytes, "1111") }
+                    }
+                }
+            }
+        }
+        let assert .Some(shot) = Grab.from_cutout(cutout(Picture.blank(900, 120)), page)
+        assert shot.hidden() >= 2
+    }
+}
+
+test "a row that starts with the smallest number there is does not stop the reading" {
+    assert page_of([line_at("SELECT low FROM limits;", 40), line_at("-9223372036854775808", 66), line_at("SELECT high FROM limits;", 92)]).items().len() == 1
+}
+
+test "a column of numbers alone is one item and leaves no empty one" {
+    for item in page_of([line_at("1001", 40), line_at("1002", 66), line_at("1003", 92), line_at("1004", 118)]).items() { assert !item.area.is_empty() }
+}

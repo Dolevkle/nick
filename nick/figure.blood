@@ -1,0 +1,215 @@
+namespace nick
+
+priv const GRAIN: i64 = 6
+priv const UNLIKE: i64 = 20
+priv const LEAST_SIDE: i64 = 90
+priv const LEAST_PAPER: i64 = 12
+priv const DEEPEST: u64 = 3
+
+pub struct Figure {
+    pub area: Area
+    pub alpha: Vec<u8>
+}
+
+@derive(Copy, Eq)
+priv struct Shade { r: i64, g: i64, b: i64 }
+
+priv fn shade_at(p: Picture, x: i64, y: i64) -> Shade {
+    let at = offset_of(p, x, y)
+    Shade { r: p.rgba[at].to_i64(), g: p.rgba[at + 1].to_i64(), b: p.rgba[at + 2].to_i64() }
+}
+
+priv fn apart(a: Shade, b: Shade) -> i64 {
+    std.num.max((a.r - b.r).abs(), std.num.max((a.g - b.g).abs(), (a.b - b.b).abs()))
+}
+
+@derive(Copy)
+priv struct Paper {
+    shade: Shade
+    share: i64
+}
+
+priv fn paper_of(p: Picture, area: Area) -> Paper {
+    let count: Vec<u32> = Vec.filled<u32>(4096, 0)
+    let sample: Vec<Shade> = Vec.filled<Shade>(4096, Shade { r: 0, g: 0, b: 0 })
+    let all: i64 = 0
+    let best: u64 = 0
+    let y = area.y + GRAIN / 2
+    while y < area.bottom() {
+        let x = area.x + GRAIN / 2
+        while x < area.right() {
+            let s = shade_at(p, x, y)
+            let bin = (s.r / 16 * 256 + s.g / 16 * 16 + s.b / 16).to_u64()
+            count[bin] += 1
+            sample[bin] = s
+            if count[bin] > count[best] { best = bin }
+            all += 1
+            x += GRAIN
+        }
+        y += GRAIN
+    }
+    Paper { shade: sample[best], share: count[best].to_i64() * 100 / std.num.max(all, 1) }
+}
+
+priv struct Busy {
+    across: i64
+    down: i64
+    cells: Vec<bool>
+}
+
+priv fn busy_in(p: Picture, area: Area, paper: Shade) -> Busy {
+    let busy = Busy { across: (area.w + GRAIN - 1) / GRAIN, down: (area.h + GRAIN - 1) / GRAIN, cells: [] }
+    for cy in 0..busy.down {
+        for cx in 0..busy.across {
+            let is_busy = false
+            let y = area.y + cy * GRAIN
+            while y < std.num.min(area.y + (cy + 1) * GRAIN, area.bottom()) {
+                let x = area.x + cx * GRAIN
+                while x < std.num.min(area.x + (cx + 1) * GRAIN, area.right()) {
+                    if apart(shade_at(p, x, y), paper) > UNLIKE { is_busy = true }
+                    x += 2
+                }
+                y += 2
+            }
+            busy.cells.push(is_busy)
+        }
+    }
+    busy
+}
+
+priv struct Clump {
+    area: Area
+    cells: Vec<Area>
+}
+
+priv fn clumps_of(busy: Busy, area: Area) -> Vec<Clump> {
+    let out: Vec<Clump> = []
+    let seen: Vec<bool> = Vec.filled<bool>(busy.cells.len(), false)
+    for start in 0..busy.cells.len() {
+        if seen[start] || !busy.cells[start] { continue }
+        seen[start] = true
+        let queue: Vec<u64> = [start]
+        let clump = Clump { area: Area { x: 0, y: 0, w: 0, h: 0 }, cells: [] }
+        let next: u64 = 0
+        while next < queue.len() {
+            let x = queue[next].to_i64() % busy.across
+            let y = queue[next].to_i64() / busy.across
+            next += 1
+            let cell = Area { x: area.x + x * GRAIN, y: area.y + y * GRAIN, w: GRAIN, h: GRAIN }.clipped(area)
+            clump.area = clump.area.joined(cell)
+            clump.cells.push(cell)
+            for ny in std.num.max(y - 2, 0)..std.num.min(y + 3, busy.down) {
+                for nx in std.num.max(x - 2, 0)..std.num.min(x + 3, busy.across) {
+                    let at = (ny * busy.across + nx).to_u64()
+                    if seen[at] || !busy.cells[at] { continue }
+                    seen[at] = true
+                    queue.push(at)
+                }
+            }
+        }
+        out.push(clump)
+    }
+    out
+}
+
+priv fn inset(a: Area, by: i64) -> Area { Area { x: a.x + by, y: a.y + by, w: a.w - by * 2, h: a.h - by * 2 } }
+
+priv fn wordless(clump: Clump, text: [Area]) -> i64 {
+    let bare: i64 = 0
+    for cell in clump.cells {
+        let is_text = false
+        for t in text { if t.contains(cell.middle()) { is_text = true } }
+        if !is_text { bare += 1 }
+    }
+    bare
+}
+
+priv fn seek(p: Picture, area: Area, text: [Area], depth: u64, mut out: Vec<Figure>) {
+    let paper = paper_of(p, area)
+    if paper.share < LEAST_PAPER { return }
+    for clump in clumps_of(busy_in(p, area, paper.shade), area) {
+        let a = clump.area
+        if a.w < LEAST_SIDE || a.h < LEAST_SIDE { continue }
+        let full = clump.cells.len().to_i64() * GRAIN * GRAIN * 100 / (a.w * a.h)
+        let own = paper_of(p, a)
+        let is_wide = a.w * 20 > p.width * 19 || a.h * 20 > p.height * 19
+        if (full >= 92 || is_wide && full >= 60) && own.share >= LEAST_PAPER + 28 || is_wide && own.share >= LEAST_PAPER && apart(own.shade, paper.shade) > UNLIKE {
+            if depth < DEEPEST { seek(p, inset(a, GRAIN), text, depth + 1, mut out) }
+            continue
+        }
+        if is_wide { continue }
+        let near = [t for t in text if !t.clipped(a).is_empty()]
+        let bare = wordless(clump, near)
+        if bare * 10 < clump.cells.len().to_i64() * 4 || bare * GRAIN * GRAIN * 12 < a.w * a.h { continue }
+        out.push(Figure { area: a, alpha: mask_of(p, a, paper.shade) })
+    }
+}
+
+priv fn mask_of(p: Picture, a: Area, paper: Shade) -> Vec<u8> {
+    let off: Vec<i64> = []
+    for y in a.y..a.bottom() { for x in a.x..a.right() { off.push(apart(shade_at(p, x, y), paper)) } }
+    let alpha: Vec<u8> = Vec.filled<u8>(off.len(), 255)
+    let queue: Vec<u64> = []
+    for y in 0..a.h {
+        for x in 0..a.w {
+            let at = (y * a.w + x).to_u64()
+            if (x == 0 || y == 0 || x == a.w - 1 || y == a.h - 1) && off[at] <= UNLIKE / 2 {
+                alpha[at] = 0
+                queue.push(at)
+            }
+        }
+    }
+    let next: u64 = 0
+    while next < queue.len() {
+        let x = queue[next].to_i64() % a.w
+        let y = queue[next].to_i64() / a.w
+        next += 1
+        for step in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+            let nx = x + step.0
+            let ny = y + step.1
+            if nx < 0 || ny < 0 || nx >= a.w || ny >= a.h { continue }
+            let at = (ny * a.w + nx).to_u64()
+            if alpha[at] != 255 { continue }
+            if off[at] <= UNLIKE / 2 {
+                alpha[at] = 0
+                queue.push(at)
+            } else {
+                let most = off[at]
+                for ky in std.num.max(ny - 2, 0)..std.num.min(ny + 3, a.h) {
+                    for kx in std.num.max(nx - 2, 0)..std.num.min(nx + 3, a.w) { most = std.num.max(most, off[(ky * a.w + kx).to_u64()]) }
+                }
+                alpha[at] = std.num.min(254, off[at] * 255 / most).to_u8()
+            }
+        }
+    }
+    alpha
+}
+
+pub fn figures_in(p: Picture, text: [Area]) -> Vec<Figure> {
+    let out: Vec<Figure> = []
+    seek(p, p.bounds(), text, 0, mut out)
+    out
+}
+
+pub fn Picture.clean_edges(mut p: Picture) {
+    let from = p.rgba.clone()
+    for y in 0..p.height {
+        for x in 0..p.width {
+            let at = offset_of(p, x, y)
+            let own = from[at + 3]
+            if own == 0 || own > 235 { continue }
+            let best = own
+            let source = at
+            for ny in std.num.max(y - 3, 0)..std.num.min(y + 4, p.height) {
+                for nx in std.num.max(x - 3, 0)..std.num.min(x + 4, p.width) {
+                    let near = offset_of(p, nx, ny)
+                    if from[near + 3] > best {
+                        best = from[near + 3]
+                        source = near
+                    }
+                }
+            }
+            for c in 0..3u64 { p.rgba[at + c] = from[source + c] }
+        }
+    }
+}

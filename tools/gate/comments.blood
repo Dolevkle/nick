@@ -1,0 +1,228 @@
+namespace gate
+
+@derive(Copy, Eq, Show)
+pub enum Grammar {
+    Blood
+    C
+    Swift
+    Script
+    Shell
+    Python
+    Yaml
+    Json
+    Markup
+    Prose
+}
+
+priv const KINDS: [(str, Grammar); 21] = [
+    (".blood", .Blood), (".m", .C), (".h", .C), (".c", .C), (".mm", .C), (".metal", .C), (".swift", .Swift),
+    (".sh", .Shell), (".py", .Python), (".yml", .Yaml), (".yaml", .Yaml), (".gitignore", .Yaml), (".gitattributes", .Yaml),
+    (".json", .Json), (".lock", .Json), (".html", .Markup), (".plist", .Markup), (".svg", .Markup), (".md", .Prose), (".mjs", .Script), (".txt", .Prose),
+]
+
+pub fn grammar_of(path: str) -> Option<Grammar> {
+    for kind in KINDS { if path.ends_with(kind.0) { return .Some(kind.1) } }
+    .None
+}
+
+priv struct Quote {
+    open: str
+    close: str
+    escapes: bool
+    hole: str
+}
+
+priv const BLOOD_QUOTES: [Quote; 2] = [
+    Quote { open: "\"\"\"", close: "\"\"\"", escapes: true, hole: "$${" },
+    Quote { open: "\"", close: "\"", escapes: true, hole: "$${" },
+]
+priv const SWIFT_QUOTES: [Quote; 4] = [
+    Quote { open: "#\"\"\"", close: "\"\"\"#", escapes: false, hole: "" },
+    Quote { open: "#\"", close: "\"#", escapes: false, hole: "" },
+    Quote { open: "\"\"\"", close: "\"\"\"", escapes: true, hole: "\\(" },
+    Quote { open: "\"", close: "\"", escapes: true, hole: "\\(" },
+]
+priv const SCRIPT_QUOTES: [Quote; 3] = [
+    Quote { open: "`", close: "`", escapes: true, hole: "$${" },
+    Quote { open: "\"", close: "\"", escapes: true, hole: "" },
+    Quote { open: "'", close: "'", escapes: true, hole: "" },
+]
+priv const PYTHON_QUOTES: [Quote; 4] = [
+    Quote { open: "\"\"\"", close: "\"\"\"", escapes: true, hole: "" },
+    Quote { open: "'''", close: "'''", escapes: true, hole: "" },
+    Quote { open: "\"", close: "\"", escapes: true, hole: "" },
+    Quote { open: "'", close: "'", escapes: true, hole: "" },
+]
+priv const SHELL_QUOTES: [Quote; 2] = [
+    Quote { open: "\"", close: "\"", escapes: true, hole: "" },
+    Quote { open: "'", close: "'", escapes: false, hole: "" },
+]
+priv const PLAIN_QUOTES: [Quote; 1] = [Quote { open: "\"", close: "\"", escapes: true, hole: "" }]
+priv const NO_QUOTES: [Quote; 0] = []
+
+priv fn quotes_of(g: Grammar) -> Vec<Quote> {
+    match g {
+        .Blood => BLOOD_QUOTES.to_vec()
+        .Swift => SWIFT_QUOTES.to_vec()
+        .Script => SCRIPT_QUOTES.to_vec()
+        .Python => PYTHON_QUOTES.to_vec()
+        .Shell => SHELL_QUOTES.to_vec()
+        .Yaml => SHELL_QUOTES.to_vec()
+        .C => PLAIN_QUOTES.to_vec()
+        .Json => PLAIN_QUOTES.to_vec()
+        .Markup => NO_QUOTES.to_vec()
+        .Prose => NO_QUOTES.to_vec()
+    }
+}
+
+priv const SLASHES: [(str, str); 2] = [("//", "\n"), ("/*", "*/")]
+priv const HASHES: [(str, str); 1] = [("#", "\n")]
+priv const TAGS: [(str, str); 2] = [("<!--", "-->"), ("/*", "*/")]
+priv const TAG: [(str, str); 1] = [("<!--", "-->")]
+
+priv fn marks_of(g: Grammar) -> Vec<(str, str)> {
+    match g {
+        .Blood => SLASHES.to_vec()
+        .C => SLASHES.to_vec()
+        .Swift => SLASHES.to_vec()
+        .Script => SLASHES.to_vec()
+        .Json => SLASHES.to_vec()
+        .Shell => HASHES.to_vec()
+        .Python => HASHES.to_vec()
+        .Yaml => HASHES.to_vec()
+        .Markup => TAGS.to_vec()
+        .Prose => TAG.to_vec()
+    }
+}
+
+pub struct Remark {
+    pub line: u64
+    pub text: str
+}
+
+pub struct Source {
+    pub code: str
+    pub remarks: Vec<Remark>
+}
+
+priv struct Layer {
+    quote: Option<Quote>
+    depth: i64
+}
+
+priv fn is_at(bytes: [u8], at: u64, mark: str) -> bool {
+    let want: [u8] = mark
+    if want.is_empty() || at + want.len() > bytes.len() { return false }
+    for i in 0..want.len() { if bytes[at + i] != want[i] { return false } }
+    true
+}
+
+priv fn end_of(bytes: [u8], from: u64, mark: str) -> u64 {
+    for at in from..bytes.len() { if is_at(bytes, at, mark) { return at } }
+    bytes.len()
+}
+
+priv fn letter_end(bytes: [u8], at: u64) -> Option<u64> {
+    let is_escaped = is_at(bytes, at + 1, "\\")
+    for i in at + (if is_escaped { 3u64 } else { 2 })..std.num.min(at + 12, bytes.len()) {
+        if bytes[i] == '\'' { return .Some(i + 1) }
+        if bytes[i] == '\n' || !is_escaped && i > at + 5 { return .None }
+    }
+    .None
+}
+
+pub fn Source.from_text(text: str, g: Grammar) -> Source {
+    let bytes: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let remarks: Vec<Remark> = []
+    let layers: Vec<Layer> = [Layer { quote: .None, depth: 0 }]
+    let quotes = quotes_of(g)
+    let marks = marks_of(g)
+    let is_script = marks.len() == 1 && !quotes.is_empty()
+    let line: u64 = 1
+    let row = ""
+    let i = if is_script && is_at(bytes, 0, "#!") { end_of(bytes, 0, "\n") } else { 0 }
+    while i < bytes.len() {
+        let c = bytes[i]
+        let within = layers[layers.len() - 1].quote.clone()
+        if c == '\n' {
+            out.push_byte(c)
+            line += 1
+            i += 1
+            row = ""
+            if g == .Yaml { layers.truncate(1) }
+            continue
+        }
+        if within is .Some(quote) {
+            if is_at(bytes, i, quote.close) {
+                layers.truncate(layers.len() - 1)
+                out.push_byte('"')
+                i += quote.close.len()
+            } else if quote.hole == "$${" && is_at(bytes, i, "$$$$") {
+                i += 2
+            } else if is_at(bytes, i, quote.hole) {
+                layers.push(Layer { quote: .None, depth: 1 })
+                i += quote.hole.len()
+            } else if quote.escapes && c == '\\' && !is_at(bytes, i + 1, "\n") { i += 2 } else { i += 1 }
+            continue
+        }
+        let is_mark_place = !is_script || i == 0 || bytes[i - 1] == ' ' || bytes[i - 1] == '\t' || bytes[i - 1] == '\n' || bytes[i - 1] == ';'
+        let mark: Option<(str, str)> = .None
+        if is_mark_place { for m in marks { if is_at(bytes, i, m.0) { mark = .Some(m.clone()) } } }
+        if mark is .Some(m) {
+            let stop = end_of(bytes, i + m.0.len(), m.1)
+            let end = if m.1 == "\n" { stop } else { std.num.min(stop + m.1.len(), bytes.len()) }
+            remarks.push(Remark { line, text: std.text.from_utf8_lossy(bytes[i..end]) })
+            for at in i..end {
+                if bytes[at] != '\n' { continue }
+                out.push_byte('\n')
+                line += 1
+            }
+            i = end
+            continue
+        }
+        let opened: Option<Quote> = .None
+        for quote in quotes { if opened.is_none() && (g != .Yaml || is_mark_place) && is_at(bytes, i, quote.open) { opened = .Some(quote.clone()) } }
+        if opened is .Some(quote) {
+            let is_prose = g == .Python && quote.open.len() == 3 && row.trim().is_empty() || g == .Shell && row.trim() == ":"
+            if is_prose { remarks.push(Remark { line, text: std.text.from_utf8_lossy(bytes[i..end_of(bytes, i + quote.open.len(), quote.close)]) }) }
+            layers.push(Layer { quote: .Some(quote.clone()), depth: 0 })
+            out.push_byte('"')
+            row.push("\"")
+            i += quote.open.len()
+            continue
+        }
+        if c == '\'' && !is_script {
+            if letter_end(bytes, i) is .Some(end) {
+                i = end
+                continue
+            }
+        }
+        if layers.len() > 1 {
+            let last = layers.len() - 1
+            if c == '{' || c == '(' { layers[last].depth += 1 }
+            if c == '}' || c == ')' { layers[last].depth -= 1 }
+            if layers[last].depth == 0 {
+                layers.truncate(last)
+                i += 1
+                continue
+            }
+        }
+        out.push_byte(c)
+        row.push_byte(if c < 128 { c } else { 'x' })
+        i += 1
+    }
+    Source { code: std.text.from_utf8_lossy(out), remarks }
+}
+
+priv fn has_link(text: str) -> bool {
+    let at = text.find("https://") ?? return false
+    let words = text[at + 8..].clone().split(" ")
+    let host = words[0].split("/")[0].clone()
+    host.contains(".") && !host.starts_with(".") && !host.ends_with(".")
+}
+
+pub fn Source.refused_remarks(s: Source, path: str) -> Vec<Finding> {
+    [Finding { rule: .Comment, path: path.clone(), line: r.line, fix: "say it with a name, a type or a test; only one line with a link to an outside rule may stay" }
+        for r in s.remarks if !has_link(r.text) || r.text.trim().contains("\n")]
+}

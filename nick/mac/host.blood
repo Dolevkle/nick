@@ -1,0 +1,58 @@
+namespace nick.mac
+
+@repr(C) @derive(Copy)
+pub struct Place {
+    pub id: u32
+    pub padding: u32
+    pub x: f64
+    pub y: f64
+    pub width: f64
+    pub height: f64
+    pub scale: f64
+}
+
+pub shareable extern service Mac {
+    fn start() = "nick_start"
+    fn run() = "nick_run"
+    fn quit() = "nick_quit"
+    fn settle_reader() -> bool = "nick_settle"
+    fn open_still(path: std.ffi.CStr, scale: f64) -> bool = "nick_open_still"
+    fn next(mut out: Happening) = "nick_next"
+    fn displays(mut out: [Place]) -> u64 = "nick_displays"
+    fn cover() = "nick_cover"
+    fn uncover() = "nick_uncover"
+    fn found(turn: u64, display: u32) = "nick_found"
+    fn capture(turn: u64) = "nick_capture"
+    fn show(turn: u64) = "nick_show"
+    fn forget(turn: u64) = "nick_forget"
+    fn let_go() = "nick_let_go"
+    fn marks(display: u32, mut out: [i32]) -> u64 = "nick_marks"
+    fn letters(display: u32, mut out: [u8]) -> u64 = "nick_letters"
+    fn nodes(display: u32, mut out: [i32]) -> u64 = "nick_nodes"
+    fn object(display: u32, index: u64, mut area: [i32], mut alpha: [u8]) -> u64 = "nick_object"
+    fn read_pixels(display: u32, x: i64, y: i64, width: i64, height: i64, mut rgba: [u8]) -> bool = "nick_read_pixels"
+    fn read_part(width: i64, height: i64, rgba: [u8], mut marks: [i32], mut letters: [u8]) -> u64 = "nick_read_part"
+    fn write_pixels(display: u32, x: i64, y: i64, width: i64, height: i64, rgba: [u8]) -> bool = "nick_write_pixels"
+    fn convert_to_srgb(display: u32, width: u64, height: u64, mut rgba: [u8]) = "nick_to_srgb"
+    fn set_piece(width: u64, height: u64, rgba: [u8]) = "nick_set_piece"
+    fn draw(scene: nick.Scene, drops: [f32]) = "nick_draw"
+    fn film(mut bgra: [u8]) -> u64 = "nick_film"
+    fn slowest_gpu_ms() -> f64 = "nick_slowest_gpu_ms"
+    fn offer(kind: std.ffi.CStr, bytes: [u8]) = "nick_offer"
+    fn copy() -> bool = "nick_copy"
+    fn lift() -> bool = "nick_lift"
+    fn wall_ms() -> u64 = "nick_wall_ms"
+    fn may_look() -> bool = "nick_may_look"
+    fn may_look_afresh() -> bool = "nick_may_look_afresh"
+    fn is_same_nick() -> bool = "nick_is_same_nick"
+    fn is_on_its_own() -> bool = "nick_is_on_its_own"
+    fn was_reopened() -> bool = "nick_was_reopened"
+    fn clear_approval() = "nick_clear_approval"
+    fn ask_approval() = "nick_ask_approval"
+    fn open_again() = "nick_open_again"
+    fn choice(which: u32) -> u32 = "nick_choice"
+    fn hint(line: std.ffi.CStr, x: f64, y: f64, seconds: f64, asks_permission: bool) = "nick_hint"
+    fn held() -> u32 = "nick_held"
+    fn outline(spots: [f32]) = "nick_outline"
+    fn say(title: std.ffi.CStr, line: std.ffi.CStr) = "nick_say"
+}

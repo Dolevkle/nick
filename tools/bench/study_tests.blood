@@ -1,0 +1,14 @@
+namespace bench
+
+test "a log becomes the time to the first grab, the dead clicks and the length of each press" {
+    let log = "1000\t1\t0\tkey-down ripple narrow\n1120\t1\t120\tkey-up\n4000\t1\t3000\tempty-click\n9000\t1\t8000\tleft escape\n12000\t2\t0\tkey-down ripple narrow\n12080\t2\t80\tkey-up\n12400\t2\t400\tkey-up\n12500\t2\t500\tearly-click\n15300\t2\t3300\tcopied text whole\n15900\t2\t3900\tlifted object whole\n"
+    let t = Tally.from_log(log)?
+    assert t.freezes == 2 && t.grabs == 2 && t.dead_clicks == 1 && t.early_clicks == 1 && t.refused == 0
+    assert t.first_grab_ms == .Some(14300)
+    assert t.presses == [80, 120]
+    assert t.text().contains("14.3 s after the first press")
+}
+
+test "a person who never grabbed anything is reported as never, not as zero" {
+    assert Tally.from_log("1000\t1\t0\tkey-down ripple narrow\n1100\t1\t100\tnot-allowed\n")?.text().contains("first grab       never")
+}

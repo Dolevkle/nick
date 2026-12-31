@@ -1,0 +1,595 @@
+namespace nick
+
+priv const FAINT: i64 = 28
+priv const FAINT_PERCENT: u64 = 30
+priv const TALLEST: i64 = 90
+priv const ALIKE: i64 = 22
+priv const SURE: i64 = 12
+priv const TURNED: i64 = 18
+priv const MIRRORS: str = "()[]{}<>/\\"
+priv const LOOKALIKES: str = "Ø0ø0‹<›>“\"”\"‘'’'–-—-−-"
+
+pub struct Ink {
+    priv area: Area
+    priv dark: Vec<u8>
+    priv faint: i64
+}
+
+priv struct Glyph {
+    area: Area
+    row: u64
+    bits: Vec<u8>
+}
+
+priv struct Family {
+    glyph: u64
+    votes: Vec<(std.text.Char, u64)>
+    name: Option<std.text.Char>
+}
+
+@derive(Copy)
+priv struct Letter {
+    name: std.text.Char
+    area: Area
+}
+
+priv struct Part {
+    text: str
+    area: Area
+    exact: bool
+    stray: bool
+}
+
+pub fn Ink.from_picture(p: Picture, at: Pixel, text: Area) -> Ink {
+    let inside = Area { x: text.x - at.x, y: text.y - at.y, w: text.w, h: text.h }
+    let shades: Vec<u8> = Vec.filled<u8>((p.width * p.height).to_u64(), 0)
+    let count: [u64; 256] = [0; 256]
+    for i in 0..shades.len() {
+        let shade = (p.rgba[i * 4].to_u64() * 3 + p.rgba[i * 4 + 1].to_u64() * 6 + p.rgba[i * 4 + 2].to_u64()) / 10
+        shades[i] = shade.to_u8()
+        if inside.contains(Pixel { x: i.to_i64() % p.width, y: i.to_i64() / p.width }) { count[shade] += 1 }
+    }
+    let paper: u64 = 0
+    for s in 0..256 { if count[s] > count[paper] { paper = s } }
+    for i in 0..shades.len() { shades[i] = (shades[i].to_i64() - paper.to_i64()).abs().to_u8() }
+    let far: [u64; 256] = [0; 256]
+    for s in 0..256u64 { far[(s.to_i64() - paper.to_i64()).abs().to_u64()] += count[s] }
+    let deep: u64 = 255
+    let darkest: u64 = 0
+    while deep > 0 && darkest * 100 < inside.size().to_u64() * 2 {
+        darkest += far[deep]
+        deep -= 1
+    }
+    Ink { area: Area { x: at.x, y: at.y, w: p.width, h: p.height }, dark: shades, faint: std.num.max(FAINT, (deep * FAINT_PERCENT / 100).to_i64()) }
+}
+
+priv fn Ink.pieces(ink: Ink) -> Vec<Area> {
+    let w = ink.area.w
+    let h = ink.area.h
+    let seen: Vec<bool> = Vec.filled<bool>(ink.dark.len(), false)
+    let queue: Vec<u64> = []
+    let out: Vec<Area> = []
+    for start in 0..ink.dark.len() {
+        if seen[start] || ink.dark[start].to_i64() < ink.faint { continue }
+        seen[start] = true
+        queue.clear()
+        queue.push(start)
+        let next: u64 = 0
+        let left = w
+        let top = h
+        let right: i64 = 0
+        let bottom: i64 = 0
+        while next < queue.len() {
+            let x = queue[next].to_i64() % w
+            let y = queue[next].to_i64() / w
+            next += 1
+            left = std.num.min(left, x)
+            right = std.num.max(right, x + 1)
+            top = std.num.min(top, y)
+            bottom = std.num.max(bottom, y + 1)
+            for ny in std.num.max(y - 1, 0)..std.num.min(y + 2, h) {
+                for nx in std.num.max(x - 1, 0)..std.num.min(x + 2, w) {
+                    let at = (ny * w + nx).to_u64()
+                    if seen[at] || ink.dark[at].to_i64() < ink.faint { continue }
+                    seen[at] = true
+                    queue.push(at)
+                }
+            }
+        }
+        if right - left <= TALLEST * 2 && bottom - top <= TALLEST { out.push(Area { x: ink.area.x + left, y: ink.area.y + top, w: right - left, h: bottom - top }) }
+    }
+    out
+}
+
+priv fn Ink.bits(ink: Ink, a: Area) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let most: u64 = 1
+    for y in a.y..a.bottom() {
+        for x in a.x..a.right() {
+            let d = ink.dark[((y - ink.area.y) * ink.area.w + x - ink.area.x).to_u64()]
+            most = std.num.max(most, d.to_u64())
+            out.push(d)
+        }
+    }
+    for d in mut out { d = (d.to_u64() * 255 / most).to_u8() }
+    out
+}
+
+priv fn center(a: Area) -> i64 { (a.x * 2 + a.w) * 500 }
+
+@derive(Copy)
+priv struct Rung {
+    middle: i64
+    line: Option<u64>
+}
+
+priv fn rungs_of(rows: [Line], pitch: i64) -> Vec<Rung> {
+    let out: Vec<Rung> = []
+    if pitch > 0 && !rows.is_empty() { out.push(Rung { middle: rows[0].area.middle().y - pitch, line: .None }) }
+    for i in 0..rows.len() {
+        let here = rows[i].area.middle().y
+        if i > 0 && pitch > 0 {
+            let before = rows[i - 1].area.middle().y
+            let steps = (here - before + pitch / 2) / pitch
+            if steps <= 4 { for k in 1..steps { out.push(Rung { middle: before + (here - before) * k / steps, line: .None }) } }
+        }
+        out.push(Rung { middle: here, line: .Some(i) })
+    }
+    if pitch > 0 && !rows.is_empty() {
+        let last = rows[rows.len() - 1].area.middle().y
+        for k in 1i64..4 { out.push(Rung { middle: last + pitch * k, line: .None }) }
+    }
+    out
+}
+
+priv fn is_taken(p: Area, room: Room, others: [Line]) -> bool {
+    if p.middle().x < room.from || p.middle().x > room.to { return true }
+    for line in others { if line.area.contains(p.middle()) { return true } }
+    false
+}
+
+priv fn Ink.glyphs(ink: Ink, rungs: [Rung], room: Room, others: [Line], tall: i64, reach: i64) -> Vec<Glyph> {
+    let out: Vec<Glyph> = []
+    let pieces = ink.pieces()
+    pieces.sort_by { a, b => a.x.cmp(b.x) }
+    let rows: Vec<Vec<Area>> = [[] for _ in rungs]
+    for p in pieces {
+        if p.h * 4 > tall * 7 || p.h * 14 < tall && p.w * 14 < tall || is_taken(p, room, others) { continue }
+        let best: Option<u64> = .None
+        for r in 0..rungs.len() {
+            let off = (rungs[r].middle - p.middle().y).abs()
+            if off * 2 <= reach && (best.is_none() || off < (rungs[best ?? 0].middle - p.middle().y).abs()) { best = .Some(r) }
+        }
+        let .Some(r) = best else { continue }
+        let last = rows[r].len()
+        if last > 0 {
+            let held = rows[r][last - 1]
+            if overlap(held.x, held.right(), p.x, p.right()) * 2 > std.num.min(held.w, p.w) {
+                rows[r][last - 1] = held.joined(p)
+                continue
+            }
+        }
+        rows[r].push(p)
+    }
+    for r in 0..rows.len() { for a in rows[r] { out.push(Glyph { area: a, row: r, bits: ink.bits(a) }) } }
+    out
+}
+
+priv fn unlikeness(a: Glyph, b: Glyph, mirrored: bool) -> i64 {
+    if (a.area.w - b.area.w).abs() > 2 || (a.area.h - b.area.h).abs() > 2 { return 100 }
+    let best: i64 = 100
+    let top = std.num.min(a.area.h, b.area.h)
+    let wide = std.num.min(a.area.w, b.area.w)
+    for sy in 0..(a.area.h - b.area.h).abs() + 1 {
+        for sx in 0..(a.area.w - b.area.w).abs() + 1 {
+            let ax = if a.area.w > b.area.w { sx } else { 0 }
+            let bx = if a.area.w > b.area.w { 0 } else { sx }
+            let ay = if a.area.h > b.area.h { sy } else { 0 }
+            let by = if a.area.h > b.area.h { 0 } else { sy }
+            let apart: i64 = 0
+            let whole: i64 = 1
+            for y in 0..top {
+                for x in 0..wide {
+                    let one = a.bits[((y + ay) * a.area.w + x + ax).to_u64()].to_i64()
+                    let column = if mirrored { b.area.w - 1 - x - bx } else { x + bx }
+                    let two = b.bits[((y + by) * b.area.w + column).to_u64()].to_i64()
+                    apart += (one - two).abs()
+                    whole += one + two
+                }
+            }
+            best = std.num.min(best, apart * 100 / whole)
+        }
+    }
+    best
+}
+
+priv fn slots(text: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in text.chars() {
+        out.push(c)
+        if c == '"' || c == '“' || c == '”' { out.push(c) }
+    }
+    out
+}
+
+priv fn Family.favorite(f: Family) -> Option<(std.text.Char, u64)> {
+    let best: Option<(std.text.Char, u64)> = .None
+    for v in f.votes { if best.is_none() || v.1 > (best ?? v).1 || v.1 == (best ?? v).1 && is_curly(v.0) { best = .Some(v) } }
+    best
+}
+
+priv fn Family.vote(mut f: Family, c: std.text.Char) {
+    for v in mut f.votes {
+        if v.0 == c {
+            v.1 += 1
+            return
+        }
+    }
+    f.votes.push((c, 1))
+}
+
+priv fn partner(pairs: str, c: std.text.Char, both_ways: bool) -> Option<std.text.Char> {
+    let first: Option<std.text.Char> = .None
+    for each in pairs.chars() {
+        if first is .Some(one) {
+            if one == c { return .Some(each) }
+            if both_ways && each == c { return .Some(one) }
+            first = .None
+        } else { first = .Some(each) }
+    }
+    .None
+}
+
+priv fn plain(c: std.text.Char) -> std.text.Char { partner(LOOKALIKES, c, false) ?? c }
+
+priv struct Reading {
+    glyphs: Vec<Glyph>
+    families: Vec<Family>
+    family: Vec<u64>
+    floors: Vec<i64>
+    second: Vec<Option<std.text.Char>>
+}
+
+priv fn Reading.drop_of(r: Reading, g: u64) -> i64 { r.glyphs[g].area.bottom() - r.floors[r.glyphs[g].row] }
+
+priv fn Reading.sort_families(mut r: Reading, tall: i64) {
+    for g in 0..r.glyphs.len() {
+        let best: i64 = SURE
+        let found: Option<u64> = .None
+        for f in 0..r.families.len() {
+            let other = r.families[f].glyph
+            if (r.drop_of(g) - r.drop_of(other)).abs() * 7 > tall { continue }
+            let off = unlikeness(r.glyphs[g], r.glyphs[other], false)
+            if off < best {
+                best = off
+                found = .Some(f)
+            }
+        }
+        if found is .Some(f) { r.family.push(f) } else {
+            r.family.push(r.families.len())
+            r.families.push(Family { glyph: g, votes: [], name: .None })
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Match {
+    name: std.text.Char
+    off: i64
+}
+
+priv fn Reading.closest(r: Reading, glyph: Glyph) -> Option<Match> {
+    let best: Option<Match> = .None
+    for f in r.families {
+        let .Some(c) = f.name else { continue }
+        let off = unlikeness(glyph, r.glyphs[f.glyph], false)
+        if off < (if best is .Some(m) { m.off } else { ALIKE }) { best = .Some(Match { name: c, off }) }
+        if partner(MIRRORS, c, true) is .Some(other) {
+            let turned = unlikeness(glyph, r.glyphs[f.glyph], true)
+            if turned < (if best is .Some(m) { m.off } else { ALIKE }) { best = .Some(Match { name: other, off: turned }) }
+        }
+    }
+    best
+}
+
+priv fn Reading.decode(r: Reading, ink: Ink, g: u64, tall: i64, can_split: bool, mut out: Vec<Letter>) -> bool {
+    let glyph = r.glyphs[g]
+    let a = glyph.area
+    let own = r.families[r.family[g]].name
+    if own.is_none() && a.w >= a.h * 2 && a.h * 5 <= tall {
+        let is_low = r.floors[glyph.row] - a.bottom() < tall / 6
+        out.push(Letter { name: if is_low { std.text.Char('_') } else { std.text.Char('-') }, area: a })
+        return true
+    }
+    if own is .Some(c) {
+        out.push(Letter { name: c, area: a })
+        return true
+    }
+    if r.closest(glyph) is .Some(m) {
+        out.push(Letter { name: m.name, area: a })
+        return true
+    }
+    if !can_split || a.w * 2 < tall || a.w > tall * 2 { return false }
+    let best = ALIKE + SURE
+    let halves: Option<(Letter, Letter)> = .None
+    for cut in a.w / 3..a.w * 2 / 3 + 1 {
+        let left = Area { x: a.x, y: a.y, w: cut, h: a.h }
+        let right = Area { x: a.x + cut, y: a.y, w: a.w - cut, h: a.h }
+        let .Some(one) = r.closest(Glyph { area: left, row: glyph.row, bits: ink.bits(left) }) else { continue }
+        let .Some(two) = r.closest(Glyph { area: right, row: glyph.row, bits: ink.bits(right) }) else { continue }
+        if one.off + two.off >= best { continue }
+        best = one.off + two.off
+        halves = .Some((Letter { name: one.name, area: left }, Letter { name: two.name, area: right }))
+    }
+    let .Some(pair) = halves else { return false }
+    out.push(pair.0)
+    out.push(pair.1)
+    true
+}
+
+priv fn Reading.settle_names(mut r: Reading, tall: i64) {
+    let chosen = [f.favorite() for f in r.families]
+    for f in 0..r.families.len() {
+        let .Some(own) = chosen[f] else { continue }
+        r.families[f].name = .Some(own.0)
+        let is_bracket = partner(MIRRORS, own.0, true).is_some()
+        let best = if is_bracket { SURE } else { TURNED }
+        for g in 0..r.families.len() {
+            let .Some(other) = chosen[g] else { continue }
+            let .Some(turned) = partner(MIRRORS, other.0, true) else { continue }
+            if f == g || turned == own.0 || is_curly(own.0) || is_bracket && !is_curly(turned) && other.1 <= own.1 { continue }
+            if (r.drop_of(r.families[f].glyph) - r.drop_of(r.families[g].glyph)).abs() * 10 > tall { continue }
+            let off = unlikeness(r.glyphs[r.families[f].glyph], r.glyphs[r.families[g].glyph], true)
+            if off < best {
+                best = off
+                r.families[f].name = .Some(turned)
+            }
+        }
+    }
+}
+
+priv fn is_wordy(text: str) -> bool {
+    for c in text.chars() { if is_word(c) { return true } }
+    false
+}
+
+priv fn bare(letters: [std.text.Char]) -> str {
+    let out = ""
+    for c in letters { if is_word(c) { std.text.push_char(mut out, c) } }
+    out
+}
+
+priv fn is_curly(c: std.text.Char) -> bool { c == '{' || c == '}' }
+
+priv fn is_same_letter(a: std.text.Char, b: std.text.Char) -> bool { std.text.eq_ignore_ascii_case(bare([a]), bare([b])) }
+
+priv fn is_word(c: std.text.Char) -> bool { c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c > '\u{BF}' && c < '\u{2000}' }
+
+priv fn Reading.corrected(r: Reading, c: std.text.Char, g: u64) -> std.text.Char {
+    let .Some(seen) = r.families[r.family[g]].name else { return c }
+    if !is_word(seen) || !is_word(c) || is_same_letter(seen, c) { return seen }
+    if r.second[g] is .Some(other) && other == seen { seen } else { c }
+}
+
+priv fn floors_of(glyphs: [Glyph], rungs: [Rung]) -> Vec<i64> {
+    let known: Vec<Option<i64>> = []
+    for r in 0..rungs.len() {
+        let bottoms = [g.area.bottom() for g in glyphs if g.row == r]
+        bottoms.sort()
+        known.push(if bottoms.len() >= 4 { .Some(bottoms[bottoms.len() / 2]) } else { .None })
+    }
+    let out: Vec<i64> = []
+    for r in 0..rungs.len() {
+        let near: Option<u64> = .None
+        for k in 0..rungs.len() { if known[k].is_some() && (near.is_none() || (rungs[k].middle - rungs[r].middle).abs() < (rungs[near ?? 0].middle - rungs[r].middle).abs()) { near = .Some(k) } }
+        let from = near ?? r
+        out.push((known[from] ?? rungs[r].middle) + rungs[r].middle - rungs[from].middle)
+    }
+    out
+}
+
+priv fn room_of(b: Block) -> Room {
+    let room = ANYWHERE
+    for line in b.lines { room = shared(room, line.room) }
+    room
+}
+
+pub fn Block.surroundings(b: Block, frame: Area) -> Area {
+    let tall: i64 = 0
+    for line in b.lines { tall = std.num.max(tall, line.area.h) }
+    Area { x: b.area.x - tall * 3, y: b.area.y - tall * 3, w: b.area.w + tall * 8, h: b.area.h + tall * 9 }.clipped(frame)
+}
+
+pub fn Ink.reread(ink: Ink, b: Block, others: [Line], second: [Line]) -> Vec<Line> {
+    let rows = rows_of(b)
+    let heights = [row.area.h for row in rows]
+    heights.sort()
+    if heights.is_empty() { return [] }
+    let tall = std.num.max(heights[heights.len() / 2], 6)
+    let pitch = if rows.len() > 1 { row_pitch(rows) } else { 0 }
+    let rungs = rungs_of(rows, if pitch * 10 >= tall * 9 && pitch <= tall * 3 { pitch } else { 0 })
+    let glyphs = ink.glyphs(rungs, room_of(b), others, tall, if pitch > 0 { std.num.min(pitch, tall * 3 / 2) } else { tall })
+    let floors = floors_of(glyphs, rungs)
+    let r = Reading { glyphs, families: [], family: [], floors, second: [] }
+    r.sort_families(tall)
+    let owner: Vec<Option<u64>> = []
+    let members: Vec<Vec<Vec<u64>>> = []
+    for rung in rungs { members.push(if rung.line is .Some(i) { [[] for _ in rows[i].words] } else { [] }) }
+    for g in 0..r.glyphs.len() {
+        let row = r.glyphs[g].row
+        let best: Option<u64> = .None
+        let least = tall / 5
+        if rungs[row].line is .Some(i) {
+            let at = center(r.glyphs[g].area) / 1000
+            for w in 0..rows[i].words.len() {
+                let a = rows[i].words[w].area
+                let off = std.num.max(std.num.max(a.x - at, at - a.right()), 0)
+                if off < least {
+                    least = off
+                    best = .Some(w)
+                }
+            }
+        }
+        owner.push(best)
+        if best is .Some(w) { members[row][w].push(g) }
+    }
+    let is_fixed = fixed_width(rows).is_some() || r.is_even(rows, rungs, members)
+    for row in 0..rungs.len() {
+        let .Some(i) = rungs[row].line else { continue }
+        for w in 0..rows[i].words.len() {
+            let want = slots(rows[i].words[w].text)
+            if want.len() != members[row][w].len() { continue }
+            for k in 0..want.len() { r.families[r.family[members[row][w][k]]].vote(if is_fixed { plain(want[k]) } else { want[k] }) }
+        }
+    }
+    r.hear(second, rungs, tall, is_fixed)
+    r.settle_names(tall)
+    let advance = if is_fixed { advance_of(r, rows, rungs, members) } else { 0 }
+    let strays: u64 = 0
+    for o in owner { if o.is_none() { strays += 1 } }
+    let is_noisy = strays * 3 > owner.len() + 40
+    let out: Vec<Line> = []
+    for row in 0..rungs.len() {
+        let parts: Vec<Part> = []
+        if rungs[row].line is .Some(i) { for w in 0..rows[i].words.len() { r.spell(ink, rows[i].words[w], members[row][w], tall, advance, is_fixed, mut parts) } }
+        for g in 0..r.glyphs.len() {
+            if r.glyphs[g].row != row || owner[g].is_some() || is_noisy { continue }
+            let a = r.glyphs[g].area
+            if !is_fixed && (a.x < b.area.x || a.right() > b.area.right()) { continue }
+            let letters: Vec<Letter> = []
+            if r.decode(ink, g, tall, true, mut letters) { for l in letters { parts.push(part_of(l, advance, true)) } }
+        }
+        parts.sort_by { a, b => a.area.x.cmp(b.area.x) }
+        let words: Vec<Word> = []
+        let sure: Vec<bool> = []
+        let before: Option<Part> = .None
+        for p in parts {
+            let joins = false
+            if before is .Some(held) {
+                let gap = p.area.x - held.area.right()
+                joins = if advance > 0 { held.exact && p.exact && gap * 2000 < advance } else { held.stray && p.stray && gap * 4 < tall }
+            }
+            if joins {
+                let last = words.len() - 1
+                words[last].text.push(p.text)
+                words[last].area = words[last].area.joined(p.area)
+                sure[last] = true
+            } else {
+                words.push(Word { text: p.text.clone(), area: p.area })
+                sure.push(advance > 0 || !p.stray || is_wordy(p.text))
+            }
+            before = .Some(p.clone())
+        }
+        let kept = [words[i].clone() for i in 0..words.len() if sure[i]]
+        if !kept.is_empty() { out.push(Line.from_words(move kept)) }
+    }
+    out
+}
+
+priv fn Reading.hear(mut r: Reading, lines: [Line], rungs: [Rung], tall: i64, is_fixed: bool) {
+    for _ in r.glyphs { r.second.push(.None) }
+    for line in lines {
+        for w in line.words {
+            let heard = slots(w.text)
+            let members: Vec<u64> = []
+            for g in 0..r.glyphs.len() {
+                let at = r.glyphs[g].area.middle().x
+                if (rungs[r.glyphs[g].row].middle - w.area.middle().y).abs() * 2 < tall && at >= w.area.x - tall / 6 && at <= w.area.right() + tall / 6 { members.push(g) }
+            }
+            if members.len() != heard.len() { continue }
+            for k in 0..heard.len() {
+                let c = if is_fixed { plain(heard[k]) } else { heard[k] }
+                r.second[members[k]] = .Some(c)
+                r.families[r.family[members[k]]].vote(c)
+            }
+        }
+    }
+}
+
+priv fn Reading.is_even(r: Reading, rows: [Line], rungs: [Rung], members: [Vec<Vec<u64>>]) -> bool {
+    let steps: Vec<i64> = []
+    for row in 0..rungs.len() {
+        let .Some(i) = rungs[row].line else { continue }
+        for w in 0..rows[i].words.len() {
+            let m = members[row][w]
+            if m.len().to_i64() != char_count(rows[i].words[w].text) { continue }
+            for k in 1..m.len() { steps.push(center(r.glyphs[m[k]].area) - center(r.glyphs[m[k - 1]].area)) }
+        }
+    }
+    if steps.len() < 12 { return false }
+    steps.sort()
+    let middle = steps[steps.len() / 2]
+    let even: u64 = 0
+    for s in steps { if (s - middle).abs() * 5 < middle { even += 1 } }
+    even * 10 >= steps.len() * 9
+}
+
+priv fn advance_of(r: Reading, rows: [Line], rungs: [Rung], members: [Vec<Vec<u64>>]) -> i64 {
+    let far: i64 = 0
+    let steps: i64 = 0
+    for row in 0..rungs.len() {
+        let .Some(i) = rungs[row].line else { continue }
+        for w in 0..rows[i].words.len() {
+            let text = rows[i].words[w].text
+            let m = members[row][w]
+            let count = char_count(text)
+            if count < 4 || m.len().to_i64() != count || slots(text).len() != m.len() { continue }
+            far += center(r.glyphs[m[m.len() - 1]].area) - center(r.glyphs[m[0]].area)
+            steps += count - 1
+        }
+    }
+    if steps < 6 { 0 } else { far / steps }
+}
+
+priv fn part_of(l: Letter, advance: i64, stray: bool) -> Part {
+    let text = ""
+    std.text.push_char(mut text, l.name)
+    if advance == 0 { return Part { text, area: l.area, exact: true, stray } }
+    Part { text, area: Area { x: (center(l.area) - advance / 2) / 1000, y: l.area.y, w: advance / 1000, h: l.area.h }, exact: true, stray }
+}
+
+priv fn with_zeros(text: str) -> str {
+    for c in text.chars() { if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' { return text.clone() } }
+    text.replace("Ø", "0").replace("ø", "0")
+}
+
+priv fn Reading.spell(r: Reading, ink: Ink, word: Word, members: [u64], tall: i64, advance: i64, is_fixed: bool, mut parts: Vec<Part>) {
+    if !is_fixed {
+        parts.push(Part { text: word.text.clone(), area: word.area, exact: true, stray: false })
+        return
+    }
+    let text = with_zeros(word.text)
+    let want = slots(text)
+    let letters: Vec<Letter> = []
+    if want.len() == members.len() {
+        let k: u64 = 0
+        for c in text.chars() {
+            let area = r.glyphs[members[k]].area
+            if c == '"' || c == '“' || c == '”' {
+                letters.push(Letter { name: plain(c), area: area.joined(r.glyphs[members[k + 1]].area) })
+                k += 2
+            } else {
+                letters.push(Letter { name: r.corrected(c, members[k]), area })
+                k += 1
+            }
+        }
+    } else {
+        for g in members {
+            if r.decode(ink, g, tall, false, mut letters) { continue }
+            letters.clear()
+            break
+        }
+        if bare([l.name for l in letters]) != bare([c for c in text.chars()]) { letters.clear() }
+    }
+    if letters.is_empty() {
+        parts.push(Part { text, area: word.area, exact: false, stray: false })
+        return
+    }
+    if advance > 0 {
+        for l in letters { parts.push(part_of(l, advance, false)) }
+        return
+    }
+    let spelled = ""
+    for l in letters { std.text.push_char(mut spelled, l.name) }
+    parts.push(Part { text: spelled, area: word.area, exact: true, stray: false })
+}

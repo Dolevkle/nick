@@ -1,0 +1,17 @@
+Package {
+    name: "nick.mac"
+    deps: [Dep { name: "nick" }]
+    test_deps: [Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["nick_*"]
+        macos: Link {
+            c_sources: ["native/host.m", "native/stage.m", "native/tree.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall"]
+            lib_dirs: ["vendor/lib"]
+            libs: ["nickread"]
+            ld_flags: ["-L/usr/lib/swift"]
+            frameworks: ["Cocoa", "Carbon", "Metal", "QuartzCore", "ScreenCaptureKit", "Vision", "CoreMedia", "CoreVideo", "IOSurface", "ImageIO", "CoreGraphics", "Foundation", "ApplicationServices", "Security"]
+        }
+    }
+}

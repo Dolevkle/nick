@@ -1,0 +1,606 @@
+namespace nick
+
+priv const SAME: i64 = 4
+priv const LEAST_PLATE: i64 = 9
+priv const LARGEST_MARK: i64 = 72
+priv const WHOLE_SIDE: i64 = 85
+
+@derive(Copy)
+priv struct Plot {
+    left: i64
+    top: i64
+    right: i64
+    bottom: i64
+}
+
+priv struct Board {
+    step: i64
+    across: i64
+    down: i64
+    owner: Vec<u32>
+    plots: Vec<Plot>
+    sizes: Vec<i64>
+}
+
+priv fn Board.of(p: Picture, step: i64) -> Board {
+    let across = p.width / step
+    let down = p.height / step
+    let shades: Vec<Shade> = []
+    for y in 0..down { for x in 0..across { shades.push(shade_at(p, x * step, y * step)) } }
+    let owner: Vec<u32> = Vec.filled<u32>(shades.len(), 0)
+    let plots: Vec<Plot> = []
+    let sizes: Vec<i64> = []
+    let queue: Vec<u32> = []
+    for start in 0..shades.len() {
+        if owner[start] != 0 { continue }
+        let id = plots.len().to_u32() + 1
+        let plot = Plot { left: across, top: down, right: 0, bottom: 0 }
+        owner[start] = id
+        queue.clear()
+        queue.push(start.to_u32())
+        let next: u64 = 0
+        while next < queue.len() {
+            let at = queue[next].to_i64()
+            next += 1
+            let x = at % across
+            let y = at / across
+            plot = Plot { left: std.num.min(plot.left, x), top: std.num.min(plot.top, y), right: std.num.max(plot.right, x + 1), bottom: std.num.max(plot.bottom, y + 1) }
+            let own = shades[at.to_u64()]
+            for (is_inside, to) in [(x > 0, at - 1), (x + 1 < across, at + 1), (y > 0, at - across), (y + 1 < down, at + across)] {
+                if !is_inside || owner[to.to_u64()] != 0 || apart(own, shades[to.to_u64()]) > SAME { continue }
+                owner[to.to_u64()] = id
+                queue.push(to.to_u32())
+            }
+        }
+        plots.push(plot)
+        sizes.push(queue.len().to_i64())
+    }
+    Board { step, across, down, owner, plots, sizes }
+}
+
+priv fn Board.owns(b: Board, id: u32, x: i64, y: i64) -> bool { b.owner[(y * b.across + x).to_u64()] == id }
+
+priv fn Board.is_plate(b: Board, id: u32) -> bool {
+    let p = b.plots[id.to_u64() - 1]
+    let w = p.right - p.left
+    let h = p.bottom - p.top
+    if w < LEAST_PLATE || h < LEAST_PLATE { return false }
+    let dx = std.num.min(12, w * 35 / 100)
+    let dy = std.num.min(12, h * 35 / 100)
+    let sides: [i64; 4] = [0, 0, 0, 0]
+    for x in p.left + dx..p.right - dx {
+        if b.owns(id, x, p.top) || b.owns(id, x, p.top + 1) { sides[0] += 1 }
+        if b.owns(id, x, p.bottom - 1) || b.owns(id, x, p.bottom - 2) { sides[1] += 1 }
+    }
+    for y in p.top + dy..p.bottom - dy {
+        if b.owns(id, p.left, y) || b.owns(id, p.left + 1, y) { sides[2] += 1 }
+        if b.owns(id, p.right - 1, y) || b.owns(id, p.right - 2, y) { sides[3] += 1 }
+    }
+    let wide = w - dx * 2
+    let tall = h - dy * 2
+    sides[0] * 100 >= wide * WHOLE_SIDE && sides[1] * 100 >= wide * WHOLE_SIDE && sides[2] * 100 >= tall * WHOLE_SIDE && sides[3] * 100 >= tall * WHOLE_SIDE
+}
+
+priv fn Board.is_outline(b: Board, i: u64) -> bool {
+    let p = b.plots[i]
+    b.sizes[i] * 2 < (p.right - p.left) * (p.bottom - p.top)
+}
+
+priv fn Board.area(b: Board, p: Plot) -> Area {
+    Area { x: p.left * b.step, y: p.top * b.step, w: (p.right - p.left) * b.step, h: (p.bottom - p.top) * b.step }
+}
+
+priv fn is_same_box(a: Area, b: Area, room: i64) -> bool {
+    (a.x - b.x).abs() <= room && (a.y - b.y).abs() <= room && (a.right() - b.right()).abs() <= room && (a.bottom() - b.bottom()).abs() <= room
+}
+
+priv fn holds(outer: Area, inner: Area) -> bool {
+    inner.x >= outer.x && inner.y >= outer.y && inner.right() <= outer.right() && inner.bottom() <= outer.bottom()
+}
+
+priv fn mostly_holds(outer: Area, inner: Area) -> bool { outer.clipped(inner).size() * 10 >= inner.size() * 9 }
+
+pub struct Shapes {
+    pub plates: Vec<Area>
+    pub marks: Vec<Area>
+    pub strokes: Vec<Area>
+}
+
+pub fn shapes_in(p: Picture, step: i64) -> Shapes {
+    let board = Board.of(p, step)
+    let plates: Vec<Area> = []
+    let is_ground: Vec<bool> = [false]
+    let is_flat: Vec<bool> = [false]
+    for i in 0..board.plots.len() {
+        let area = board.area(board.plots[i])
+        let is_plate = board.is_plate(i.to_u32() + 1)
+        is_ground.push(is_plate && area.w > LARGEST_MARK * step * 2 && area.h > LARGEST_MARK * step)
+        is_flat.push(is_plate && !board.is_outline(i))
+        if is_plate { plates.push(area) }
+    }
+    plates.sort_by { a, b => a.size().cmp(b.size()) }
+    let kept: Vec<Area> = []
+    for a in plates {
+        let is_known = false
+        for k in kept { if is_same_box(k, a, step * 4) { is_known = true } }
+        if !is_known { kept.push(a) }
+    }
+    Shapes { plates: kept, marks: marks_on(board, is_ground, SOLID_MARK), strokes: marks_on(board, is_flat, THIN_MARK) }
+}
+
+@derive(Copy)
+priv struct MarkRule {
+    thinnest: i64
+    least: i64
+    longest: i64
+    full: i64
+}
+
+priv const SOLID_MARK: MarkRule = MarkRule { thinnest: 8, least: 8, longest: 2, full: 60 }
+priv const THIN_MARK: MarkRule = MarkRule { thinnest: 1, least: 4, longest: 4, full: 0 }
+
+priv fn marks_on(board: Board, is_ground: [bool], rule: MarkRule) -> Vec<Area> {
+    let out: Vec<Area> = []
+    let seen: Vec<bool> = [is_ground[id.to_u64()] for id in board.owner]
+    let queue: Vec<u32> = []
+    for start in 0..seen.len() {
+        if seen[start] { continue }
+        seen[start] = true
+        queue.clear()
+        queue.push(start.to_u32())
+        let plot = Plot { left: board.across, top: board.down, right: 0, bottom: 0 }
+        let next: u64 = 0
+        while next < queue.len() {
+            let at = queue[next].to_i64()
+            next += 1
+            let x = at % board.across
+            let y = at / board.across
+            plot = Plot { left: std.num.min(plot.left, x), top: std.num.min(plot.top, y), right: std.num.max(plot.right, x + 1), bottom: std.num.max(plot.bottom, y + 1) }
+            for (is_inside, to) in [(x > 0, at - 1), (x + 1 < board.across, at + 1), (y > 0, at - board.across), (y + 1 < board.down, at + board.across)] {
+                if !is_inside || seen[to.to_u64()] { continue }
+                seen[to.to_u64()] = true
+                queue.push(to.to_u32())
+            }
+        }
+        let w = plot.right - plot.left
+        let h = plot.bottom - plot.top
+        if w < rule.thinnest || h < rule.thinnest || std.num.max(w, h) < rule.least || w > LARGEST_MARK || h > LARGEST_MARK || w > h * rule.longest || h > w * rule.longest || queue.len().to_i64() * 100 < w * h * rule.full { continue }
+        out.push(board.area(plot))
+    }
+    out
+}
+
+priv const MOST_SHARE: i64 = 45
+priv const LARGEST_AROUND: i64 = 80
+priv const WIDEST_SHARE: i64 = 70
+priv const TALL_GROUP: i64 = 320
+priv const LEAST_FACE: i64 = 24
+priv const WIDE_GROUP: i64 = 420
+
+@derive(Copy, Eq)
+pub enum Role {
+    Group
+    List
+    Row
+    Cell
+    Control
+    Link
+    Picture
+    Text
+    Secret
+}
+
+@derive(Copy)
+pub struct Node {
+    pub area: Area
+    pub role: Role
+    pub depth: u32
+}
+
+@derive(Copy, Eq)
+priv enum Make {
+    Item
+    Line
+    Entry
+    Control
+    Small
+    Solid
+    Blank
+    Text
+}
+
+@derive(Copy)
+priv struct Box {
+    area: Area
+    make: Make
+}
+
+pub struct Things {
+    priv boxes: Vec<Box>
+    priv holders: Vec<Area>
+    priv texts: Vec<Area>
+    priv passages: Vec<Area>
+    priv icons: Vec<Area>
+    priv secrets: Vec<Area>
+    priv whole: Area
+    priv holding: Vec<bool>
+    priv unit: i64
+    priv can_see: bool
+}
+
+priv fn Make.is_unseen(m: Make) -> bool { m == .Item || m == .Line || m == .Entry }
+
+priv fn is_small(a: Area, unit: i64) -> bool { a.w <= LARGEST_MARK * unit && a.h <= LARGEST_MARK * unit && a.w < a.h * 2 && a.h < a.w * 2 }
+
+priv fn is_pill(a: Area, unit: i64) -> bool { a.h <= 20 * unit && a.w <= 48 * unit }
+
+priv fn alike(areas: [Area], unit: i64) -> bool {
+    let room = unit * 3
+    for a in areas {
+        let same: u64 = 0
+        let twins: u64 = 0
+        for b in areas {
+            let is_wide = (a.w - b.w).abs() <= room
+            let is_tall = (a.h - b.h).abs() <= room
+            let is_level = (a.y - b.y).abs() <= room || (a.x - b.x).abs() <= room
+            let is_akin = is_wide && a.h <= b.h * 2 && b.h <= a.h * 2 || is_tall && a.w <= b.w * 2 && b.w <= a.w * 2
+            if is_level && is_akin { same += 1 }
+            if is_level && is_wide && is_tall { twins += 1 }
+        }
+        if same > 2 || twins > 1 { return true }
+    }
+    false
+}
+
+priv fn rows_alike(areas: [Area], unit: i64) -> u64 {
+    let most: u64 = 0
+    for a in areas {
+        let across: u64 = 0
+        let down: u64 = 0
+        for b in areas {
+            if (a.h - b.h).abs() > unit * 3 { continue }
+            if (a.y - b.y).abs() <= unit * 3 { across += 1 }
+            if (a.x - b.x).abs() <= unit * 3 { down += 1 }
+        }
+        most = std.num.max(most, std.num.max(across, down))
+    }
+    most
+}
+
+priv fn most_level(texts: [Area], unit: i64) -> u64 {
+    let most: u64 = 0
+    for a in texts {
+        let across: u64 = 0
+        for b in texts { if (a.middle().y - b.middle().y).abs() <= unit * 4 { across += 1 } }
+        most = std.num.max(most, across)
+    }
+    most
+}
+
+priv fn Things.is_holder(t: Things, outer: Box) -> bool {
+    let a = outer.area
+    if a.size() * 100 > t.whole.size() * MOST_SHARE || a.w * 100 > t.whole.w * WIDEST_SHARE { return true }
+    let parts: Vec<Area> = []
+    let lines: Vec<Area> = []
+    let entries: u64 = 0
+    let has_picture = false
+    for i in 0..t.boxes.len() {
+        let b = t.boxes[t.boxes.len() - 1 - i]
+        if b.make == .Text || !mostly_holds(a, b.area) || is_same_box(a, b.area, t.unit * 4) { continue }
+        let is_nested = false
+        for p in parts { if holds(p, b.area) { is_nested = true } }
+        if is_nested { continue }
+        if b.make == .Entry { entries += 1 }
+        if b.make == .Line {
+            let is_known = false
+            for l in lines { if holds(l, b.area) { is_known = true } }
+            if !is_known { lines.push(b.area) }
+            continue
+        }
+        if b.make == .Solid && b.area.w > LARGEST_MARK * t.unit && b.area.h > LARGEST_MARK * t.unit { has_picture = true }
+        parts.push(b.area)
+    }
+    if entries > 1 || alike(parts, t.unit) { return true }
+    if rows_alike(lines, t.unit) > 3 { return true }
+    let paragraphs: u64 = 0
+    let level: Vec<Area> = []
+    for s in t.texts {
+        if !mostly_holds(a, s) { continue }
+        paragraphs += 1
+        level.push(s)
+    }
+    if outer.make == .Solid && most_level(level, t.unit) > 2 { return true }
+    if a.h > TALL_GROUP * t.unit && paragraphs > 2 { return true }
+    has_picture && a.w > WIDE_GROUP * t.unit && a.h > WIDE_GROUP * t.unit / 2
+}
+
+priv struct Branch {
+    node: Node
+    parent: Option<u64>
+    blocks: u64
+    has_text: bool
+}
+
+priv fn branches_of(nodes: [Node]) -> Vec<Branch> {
+    let out: Vec<Branch> = []
+    let path: Vec<u64> = []
+    for n in nodes {
+        while !path.is_empty() && out[path[path.len() - 1]].node.depth >= n.depth { path.truncate(path.len() - 1) }
+        let parent: Option<u64> = if path.is_empty() { .None } else { .Some(path[path.len() - 1]) }
+        path.push(out.len())
+        out.push(Branch { node: n, parent, blocks: 0, has_text: n.role == .Text })
+    }
+    for k in 0..out.len() {
+        let i = out.len() - 1 - k
+        if out[i].has_text && out[i].blocks == 0 && out[i].node.role != .Text && out[i].node.role != .Link { out[i].blocks = 1 }
+        let .Some(p) = out[i].parent else { continue }
+        out[p].blocks += out[i].blocks
+        out[p].has_text = out[p].has_text || out[i].has_text
+    }
+    out
+}
+
+priv fn is_repeated(all: [Branch], at: u64, unit: i64) -> bool {
+    let me = all[at]
+    let .Some(home) = me.parent else { return false }
+    if me.blocks < 2 { return false }
+    let same: u64 = 0
+    let next = home + 1
+    while next < all.len() && all[next].node.depth > all[home].node.depth {
+        let b = all[next]
+        let is_level = (b.node.area.y - me.node.area.y).abs() <= unit * 3 && (b.node.area.h - me.node.area.h).abs() <= unit * 24
+        let is_stacked = (b.node.area.x - me.node.area.x).abs() <= unit * 3 && (b.node.area.w - me.node.area.w).abs() <= unit * 3
+        if b.parent == me.parent && b.node.role == me.node.role && b.blocks > 1 && (is_level || is_stacked) { same += 1 }
+        next += 1
+    }
+    same > 2
+}
+
+priv fn make_of(all: [Branch], at: u64, unit: i64) -> Option<Make> {
+    let me = all[at]
+    let has_list = if me.parent is .Some(p) { all[p].node.role == .List } else { false }
+    match me.node.role {
+        .List | .Secret => .None,
+        .Text => .Some(.Text),
+        .Picture => .Some(if is_small(me.node.area, unit) { .Small } else { .Solid }),
+        .Control => .Some(if is_pill(me.node.area, unit) { .Small } else { .Control }),
+        .Cell => .Some(.Solid),
+        .Row => .Some(.Item),
+        .Link | .Group => {
+            if has_list && me.has_text { return .Some(.Entry) }
+            if is_repeated(all, at, unit) { return .Some(.Item) }
+            if me.has_text && me.blocks < 2 { .Some(.Line) } else { .None }
+        }
+    }
+}
+
+priv fn beside(m: Area, small: [Area], strips: [Area], wall: Area, unit: i64) -> Option<Area> {
+    let floor = wall.bottom()
+    let side = wall.right()
+    for o in small {
+        if o.y > m.y + m.h / 2 && (o.x - m.x).abs() <= unit * 4 { floor = std.num.min(floor, o.y) }
+        if o.x > m.right() && overlap(o.y, o.bottom(), m.y, m.bottom()) > 0 { side = std.num.min(side, o.x) }
+    }
+    let rows = [s for s in strips if s.x >= m.right() - unit && s.right() <= side + unit && s.y >= m.y - unit * 8 && s.middle().y < floor]
+    rows.sort_by { a, b => a.y.cmp(b.y) }
+    let all = m
+    let bottom = m.bottom()
+    let is_first = true
+    for s in rows {
+        if is_first && s.x - m.right() > unit * 24 { continue }
+        if s.y - bottom > s.h * 11 / 10 || is_first && s.y > m.bottom() { break }
+        is_first = false
+        all = all.joined(s)
+        bottom = std.num.max(bottom, s.bottom())
+    }
+    if is_first { .None } else { .Some(all) }
+}
+
+priv fn below(m: Area, strips: [Area], unit: i64) -> Option<Area> {
+    let all = m
+    let bottom = m.bottom() + unit * 6
+    for s in strips {
+        if (s.middle().x - m.middle().x).abs() > unit * 8 || s.y < m.bottom() - unit * 2 || s.y > bottom + s.h * 6 / 10 { continue }
+        all = all.joined(s)
+        bottom = s.bottom()
+    }
+    if all == m { .None } else { .Some(all) }
+}
+
+priv fn smallest_around(plates: [Area], a: Area, whole: Area) -> Area {
+    let best = whole
+    for p in plates { if p != a && p.size() > a.size() && p.size() < best.size() && p.contains(a.middle()) { best = p } }
+    best
+}
+
+priv fn is_next_slot(a: Area, b: Area, unit: i64) -> bool {
+    let gap_x = std.num.max(b.x - a.right(), a.x - b.right())
+    let gap_y = std.num.max(b.y - a.bottom(), a.y - b.bottom())
+    let is_beside = gap_x > 0 && gap_x <= unit * 3 && (a.y - b.y).abs() <= unit * 2 && (a.h - b.h).abs() <= unit * 2
+    let is_under = gap_y > 0 && gap_y <= unit * 3 && (a.x - b.x).abs() <= unit * 2 && (a.w - b.w).abs() <= unit * 2
+    is_beside || is_under
+}
+
+priv fn is_empty_slot(a: Area, plates: [Area], held: [Area], unit: i64) -> bool {
+    for b in held { if a.contains(b.middle()) { return false } }
+    let near: u64 = 0
+    for b in plates {
+        if b != a && a.contains(b.middle()) { return false }
+        if is_next_slot(a, b, unit) { near += 1 }
+    }
+    near > 1
+}
+
+priv fn is_covered(m: Area, by: [Area]) -> bool {
+    for s in by { if m.clipped(s).size() * 2 > m.size() { return true } }
+    false
+}
+
+pub fn Things.read(p: Page, shapes: Shapes, passages: [Area], nodes: [Node], whole: Area, unit: i64) -> Things {
+    let boxes: Vec<Box> = []
+    let all = branches_of(nodes)
+    let told: Vec<Area> = []
+    let holders: Vec<Area> = []
+    for i in 0..all.len() {
+        let .Some(make) = make_of(all, i, unit) else {
+            if all[i].has_text { holders.push(all[i].node.area) }
+            continue
+        }
+        if make == .Control { for a in shapes.plates { if is_same_box(a, all[i].node.area, unit * 4) { make = .Solid } } }
+        boxes.push(Box { area: all[i].node.area, make })
+        if make == .Text { told.push(all[i].node.area) }
+    }
+    let strips: Vec<Area> = []
+    let texts: Vec<Area> = []
+    for b in p.blocks {
+        let l = b.layout()
+        for r in l.strips() { strips.push(run_area(l.words, r)) }
+        for r in l.paragraphs() { texts.push(run_area(l.words, r)) }
+    }
+    let lettered = strips.len()
+    for cells in p.tables { for c in cells { if !c.text.is_empty() {
+        strips.push(c.area)
+        texts.push(c.area)
+    } } }
+    for a in texts {
+        let is_told = false
+        for s in told { if a.contains(s.middle()) || s.contains(a.middle()) { is_told = true } }
+        if !is_told { boxes.push(Box { area: a, make: .Text }) }
+    }
+    let written = told.clone()
+    for s in strips {
+        let is_told = false
+        for t in told { if s.contains(t.middle()) || t.contains(s.middle()) { is_told = true } }
+        if !is_told { written.push(s) }
+    }
+    let lettering = told.clone()
+    for s in strips[..lettered] { if is_covered(s, written[told.len()..]) { lettering.push(s) } }
+    let marks = [m for m in shapes.marks if !is_covered(m, written)]
+    let plates: Vec<Area> = []
+    for a in shapes.plates {
+        let is_inside = false
+        for m in marks { if holds(m, a) && !is_same_box(m, a, unit * 2) { is_inside = true } }
+        for r in lettering { if mostly_holds(r, a) && a.h < r.h { is_inside = true } }
+        if !is_inside { plates.push(a) }
+    }
+    let small = [a for a in plates if is_small(a, unit)]
+    for m in marks {
+        let is_known = false
+        for a in small { if is_same_box(a, m, unit * 4) { is_known = true } }
+        if !is_known { small.push(m) }
+    }
+    small.sort_by { a, b => a.y.cmp(b.y) }
+    for a in small { boxes.push(Box { area: a, make: .Small }) }
+    let held = written.clone()
+    for m in marks { held.push(m) }
+    let grouped = [b.area for b in boxes if b.make == .Line || b.make == .Entry || b.make == .Item || b.make == .Control]
+    let simple = [b.area for b in boxes if b.make == .Line]
+    for a in plates {
+        if is_small(a, unit) { continue }
+        let is_within = is_pill(a, unit)
+        for s in simple { if holds(s, a) && !is_same_box(s, a, unit * 6) { is_within = true } }
+        boxes.push(Box { area: a, make: if is_within { .Small } else if is_empty_slot(a, plates, held, unit) { .Blank } else { .Solid } })
+    }
+    for m in small {
+        let wall = smallest_around(plates, m, whole)
+        let near = [s for s in written if smallest_around(plates, s, whole) == wall]
+        let found = beside(m, small, near, wall, unit)
+        if found.is_none() { found = below(m, near, unit) }
+        let .Some(a) = found else { continue }
+        let is_grouped = false
+        for b in grouped { if holds(b, m) { is_grouped = true } }
+        if !is_grouped || m.h >= LEAST_FACE * unit { boxes.push(Box { area: a, make: .Item }) }
+    }
+    let icons = icons_of([s for s in shapes.strokes if !is_covered(s, written)], unit)
+    boxes.sort_by { a, b => a.area.size().cmp(b.area.size()) }
+    for b in boxes { if b.make != .Text { holders.push(b.area) } }
+    holders.sort_by { a, b => a.size().cmp(b.size()) }
+    let out = Things { boxes, holders, texts, passages: passages.to_vec(), icons, secrets: [n.area for n in nodes if n.role == .Secret], whole, unit, can_see: !shapes.plates.is_empty(), holding: [] }
+    out.holding = [out.is_holder(b) for b in out.boxes]
+    out
+}
+
+priv fn Things.choice(t: Things, at: Pixel) -> Option<Box> {
+    let best: Option<Box> = .None
+    for i in 0..t.boxes.len() {
+        let b = t.boxes[i]
+        if !b.area.contains(at) || b.make == .Blank { continue }
+        if t.holding[i] { break }
+        best = .Some(b)
+        if b.make == .Solid || b.make == .Control { break }
+    }
+    best
+}
+
+pub fn Things.at(t: Things, at: Pixel) -> Option<Area> {
+    let b = t.choice(at)?
+    .Some(if t.can_see && b.make.is_unseen() { t.tight(b.area, at) } else { b.area })
+}
+
+priv fn is_part_of(whole: Area, a: Area) -> bool { whole.clipped(a).size() * 10 >= a.size() * 6 }
+
+priv fn icons_of(strokes: [Area], unit: i64) -> Vec<Area> {
+    let out: Vec<Area> = []
+    for s in strokes {
+        let all = s
+        let rest: Vec<Area> = []
+        for a in out {
+            let is_near = a.x - unit * 3 < all.right() && all.x - unit * 3 < a.right() && a.y - unit * 3 < all.bottom() && all.y - unit * 3 < a.bottom()
+            if is_near && is_small(a.joined(all), unit) { all = all.joined(a) } else { rest.push(a) }
+        }
+        rest.push(all)
+        out = rest
+    }
+    [a for a in out if a.w >= unit * 6 && a.h >= unit * 6]
+}
+
+pub fn Things.part(t: Things, at: Pixel) -> Option<Area> {
+    let whole = t.at(at)?
+    let near = t.unit * 4
+    let texts = [a for a in t.passages if is_part_of(whole, a)]
+    let pictures: Vec<Area> = []
+    for b in t.boxes {
+        if b.make != .Small && b.make != .Solid && b.make != .Control || !is_part_of(whole, b.area) || is_same_box(whole, b.area, near) { continue }
+        let inside: u64 = 0
+        for a in texts { if mostly_holds(b.area, a) { inside += 1 } }
+        for a in pictures { if mostly_holds(b.area, a) && !is_same_box(b.area, a, near) { inside += 1 } }
+        if b.make == .Small || inside < 2 { pictures.push(b.area) }
+    }
+    for a in t.icons {
+        let is_known = is_covered(a, texts)
+        for b in pictures { if !b.clipped(a).is_empty() && !mostly_holds(a, b) { is_known = true } }
+        if !is_known && is_part_of(whole, a) { pictures.push(a) }
+    }
+    let parts: Vec<Area> = []
+    for a in pictures {
+        let is_inner = false
+        for b in pictures { if b != a && b.size() > a.size() && mostly_holds(b, a) { is_inner = true } }
+        if !is_inner { parts.push(a) }
+    }
+    for a in texts {
+        let is_inner = false
+        for b in pictures { if mostly_holds(b, a) { is_inner = true } }
+        if !is_inner { parts.push(a) }
+    }
+    parts = [a for a in parts if !is_covered_by(t.secrets, a) && a.size() <= whole.size() * 2]
+    if parts.len() < 2 { return .None }
+    .Some(parts[nearest(parts, at)?])
+}
+
+priv fn Things.tight(t: Things, a: Area, at: Pixel) -> Area {
+    let all: Option<Area> = .None
+    for b in t.boxes {
+        if b.make.is_unseen() || !mostly_holds(a, b.area) { continue }
+        all = .Some(if all is .Some(held) { held.joined(b.area) } else { b.area })
+    }
+    if all is .Some(held) && held.contains(at) { held } else { a }
+}
+
+pub fn Things.around(t: Things, at: Pixel) -> Option<Area> {
+    let thing = t.choice(at)?.area
+    for a in t.holders {
+        if !a.contains(at) || !holds(a, thing) || a.size() * 4 < thing.size() * 5 { continue }
+        return if a.size() * 100 > t.whole.size() * LARGEST_AROUND { .None } else { .Some(a) }
+    }
+    .None
+}

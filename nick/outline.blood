@@ -1,0 +1,215 @@
+namespace nick
+
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub x: f32
+    pub y: f32
+}
+
+pub struct Outline {
+    priv spots: Vec<Spot>
+    priv length: f32
+}
+
+pub const OUTLINE_SPOTS: u64 = 256
+
+pub fn Outline.spots(o: Outline) -> [Spot] { o.spots.view_of() }
+
+pub fn Outline.length(o: Outline) -> f32 { o.length }
+
+priv fn distance(a: Spot, b: Spot) -> f32 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+pub fn Outline.from_loop(corners: [Spot]) -> Outline {
+    if corners.is_empty() { return Outline { spots: Vec.filled<Spot>(OUTLINE_SPOTS, Spot { x: 0.0, y: 0.0 }), length: 0.0 } }
+    let length = 0.0f32
+    for i in 0..corners.len() { length += distance(corners[i], corners[(i + 1) % corners.len()]) }
+    let spots: Vec<Spot> = []
+    let pitch = length / OUTLINE_SPOTS.to_f32()
+    let side: u64 = 0
+    let passed = 0.0f32
+    for i in 0..OUTLINE_SPOTS {
+        let want = i.to_f32() * pitch
+        let span = distance(corners[side], corners[(side + 1) % corners.len()])
+        while passed + span < want && side + 1 < corners.len() {
+            passed += span
+            side += 1
+            span = distance(corners[side], corners[(side + 1) % corners.len()])
+        }
+        let a = corners[side]
+        let b = corners[(side + 1) % corners.len()]
+        let part = if span > 0.0 { std.f32.clamp((want - passed) / span, 0.0, 1.0) } else { 0.0 }
+        spots.push(Spot { x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part })
+    }
+    Outline { spots, length }
+}
+
+pub fn Outline.around(x: f32, y: f32, w: f32, h: f32, gap: f32) -> Outline {
+    let round = std.f32.min(gap + 5.0, std.f32.min(w, h) * 0.5 + gap)
+    let left = x - gap + round
+    let top = y - gap + round
+    let right = x + w + gap - round
+    let bottom = y + h + gap - round
+    let corners: Vec<Spot> = []
+    for quarter in 0..4u64 {
+        let cx = if quarter == 0 || quarter == 3 { right } else { left }
+        let cy = if quarter < 2 { bottom } else { top }
+        for i in 0..8u64 {
+            let turn = (quarter.to_f32() + i.to_f32() / 7.0) * std.f32.PI * 0.5
+            corners.push(Spot { x: cx + std.f32.cos(turn) * round, y: cy + std.f32.sin(turn) * round })
+        }
+    }
+    Outline.from_loop(corners)
+}
+
+pub fn Outline.around_rows(rows: [Spread], gap: f32) -> Outline {
+    let last = rows.len() - 1
+    if last == 0 { return Outline.around(rows[0].x, rows[0].y, rows[0].w, rows[0].h, gap) }
+    let corners: Vec<Spot> = []
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let top = if i == 0 { r.y - gap } else { (rows[i - 1].y + rows[i - 1].h + r.y) * 0.5 }
+        let bottom = if i == last { r.y + r.h + gap } else { (r.y + r.h + rows[i + 1].y) * 0.5 }
+        corners.push(Spot { x: r.x + r.w + gap, y: top })
+        corners.push(Spot { x: r.x + r.w + gap, y: bottom })
+    }
+    for back in 0..rows.len() {
+        let i = last - back
+        let r = rows[i]
+        let top = if i == 0 { r.y - gap } else { (rows[i - 1].y + rows[i - 1].h + r.y) * 0.5 }
+        let bottom = if i == last { r.y + r.h + gap } else { (r.y + r.h + rows[i + 1].y) * 0.5 }
+        corners.push(Spot { x: r.x - gap, y: bottom })
+        corners.push(Spot { x: r.x - gap, y: top })
+    }
+    Outline.from_loop(corners)
+}
+
+pub fn Outline.at(o: Outline, seat: f32) -> Spot {
+    let along = (seat - std.f32.floor(seat)) * OUTLINE_SPOTS.to_f32()
+    let i = along.to_u64() % OUTLINE_SPOTS
+    let part = along - std.f32.floor(along)
+    let a = o.spots[i]
+    let b = o.spots[(i + 1) % OUTLINE_SPOTS]
+    Spot { x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part }
+}
+
+pub fn Outline.outward(o: Outline, seat: f32) -> Spot {
+    let a = o.at(seat - 1.5 / OUTLINE_SPOTS.to_f32())
+    let b = o.at(seat + 1.5 / OUTLINE_SPOTS.to_f32())
+    let long = std.f32.max(distance(a, b), 0.0001)
+    Spot { x: (b.y - a.y) / long, y: (a.x - b.x) / long }
+}
+
+pub fn Outline.middle(o: Outline) -> Spot {
+    let x = 0.0f32
+    let y = 0.0f32
+    for s in o.spots {
+        x += s.x
+        y += s.y
+    }
+    let n = std.f32.max(o.spots.len().to_f32(), 1.0)
+    Spot { x: x / n, y: y / n }
+}
+
+pub fn Outline.thin(o: Outline) -> f32 {
+    let low = o.at(0.0)
+    let high = low
+    for s in o.spots {
+        low = Spot { x: std.f32.min(low.x, s.x), y: std.f32.min(low.y, s.y) }
+        high = Spot { x: std.f32.max(high.x, s.x), y: std.f32.max(high.y, s.y) }
+    }
+    std.f32.min(high.x - low.x, high.y - low.y)
+}
+
+pub fn Outline.moved(o: Outline, x: f32, y: f32) -> Outline {
+    Outline { spots: [Spot { x: s.x + x, y: s.y + y } for s in o.spots], length: o.length }
+}
+
+priv const AROUND: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+
+pub struct Shape {
+    pub width: i64
+    pub height: i64
+    pub alpha: Vec<u8>
+}
+
+pub fn Shape.is_solid(s: Shape, x: i64, y: i64) -> bool {
+    x >= 0 && y >= 0 && x < s.width && y < s.height && s.alpha[(y * s.width + x).to_u64()] > 127
+}
+
+priv fn trace(s: Shape, x: i64, y: i64, mut seen: [bool]) -> Vec<Spot> {
+    let ring: Vec<Spot> = []
+    let cx = x
+    let cy = y
+    let facing: u64 = 6
+    for _ in 0..s.width * s.height * 2 + 8 {
+        ring.push(Spot { x: cx.to_f32() + 0.5, y: cy.to_f32() + 0.5 })
+        seen[(cy * s.width + cx).to_u64()] = true
+        let next: Option<u64> = .None
+        for i in 0..8u64 {
+            let way = (facing + 6 + i) % 8
+            if next.is_none() && s.is_solid(cx + AROUND[way].0, cy + AROUND[way].1) { next = .Some(way) }
+        }
+        let way = next ?? 8
+        if way == 8 { break }
+        cx += AROUND[way].0
+        cy += AROUND[way].1
+        facing = way
+        if cx == x && cy == y { break }
+    }
+    ring
+}
+
+pub fn Outline.from_shape(s: Shape) -> Outline {
+    let seen: Vec<bool> = Vec.filled<bool>(s.alpha.len(), false)
+    let longest: Vec<Spot> = []
+    for y in 0..s.height {
+        for x in 0..s.width {
+            if !s.is_solid(x, y) || s.is_solid(x - 1, y) || seen[(y * s.width + x).to_u64()] { continue }
+            let ring = trace(s, x, y, mut seen)
+            if ring.len() > longest.len() { longest = ring }
+        }
+    }
+    Outline.from_loop(longest)
+}
+
+pub fn Outline.grown(o: Outline, scale: f32, x: f32, y: f32, gap: f32) -> Outline {
+    let n = o.spots.len()
+    let smooth: Vec<Spot> = []
+    for i in 0..n {
+        let sx = 0.0f32
+        let sy = 0.0f32
+        for j in 0..7u64 {
+            sx += o.spots[(i + n + j - 3) % n].x
+            sy += o.spots[(i + n + j - 3) % n].y
+        }
+        smooth.push(Spot { x: x + sx / 7.0 * scale, y: y + sy / 7.0 * scale })
+    }
+    let even = Outline.from_loop(smooth)
+    let out: Vec<Spot> = []
+    for i in 0..n {
+        let seat = i.to_f32() / n.to_f32()
+        let away = even.outward(seat)
+        out.push(Spot { x: even.spots[i].x + away.x * gap, y: even.spots[i].y + away.y * gap })
+    }
+    Outline.from_loop(out)
+}
+
+pub fn Outline.turned(o: Outline, about: Spot, scale: f32, angle: f32) -> Outline {
+    let c = std.f32.cos(angle) * scale
+    let s = std.f32.sin(angle) * scale
+    let spots = [
+        Spot { x: about.x + (p.x - about.x) * c - (p.y - about.y) * s, y: about.y + (p.x - about.x) * s + (p.y - about.y) * c }
+        for p in o.spots
+    ]
+    Outline { spots, length: o.length * scale }
+}
+
+pub fn Shape.from_alpha(alpha: [u8], width: i64, height: i64, step: i64) -> Shape {
+    let small = Shape { width: (width + step - 1) / step, height: (height + step - 1) / step, alpha: [] }
+    for y in 0..small.height { for x in 0..small.width { small.alpha.push(alpha[(y * step * width + x * step).to_u64()]) } }
+    small
+}

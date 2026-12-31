@@ -1,0 +1,67 @@
+namespace nick
+
+priv const GOODS: [str; 4] = ["Trail shoe", "Wool sock", "Tent, 2 people", "Rope 9.8 mm"]
+
+priv fn put(text: str, x: i64, y: i64) -> Line {
+    let words: Vec<Word> = []
+    let at = x
+    for part in text.split(" ") {
+        let wide = part.len().to_i64() * 13
+        words.push(Word { text: part.clone(), area: Area { x: at, y, w: wide, h: 26 } })
+        at += wide + 8
+    }
+    Line.from_words(move words)
+}
+
+test "words lined up in rows and columns become a table, with its gaps" {
+    verify.property(seed: 77, trials: 300) { mut t =>
+        let rows = 3 + t.pick(8)
+        let columns = 3 + t.pick(4)
+        let pitch = 40 + t.pick(30).to_i64()
+        let lines: Vec<Line> = []
+        let want: Vec<Vec<str>> = []
+        for r in 0..rows {
+            let row: Vec<str> = []
+            for c in 0..columns {
+                let text = if c == 0 { GOODS[t.pick(4)].clone() } else if r > 0 && c == 1 && t.pick(4) == 0 { "" } else { "${100 + t.pick(900)}" }
+                if !text.is_empty() { lines.push(put(text, 60 + c.to_i64() * 220, 90 + r.to_i64() * pitch)) }
+                row.push(text)
+            }
+            want.push(row)
+        }
+        for i in 0..lines.len() {
+            let j = t.pick(lines.len())
+            let held = lines[i].clone()
+            lines[i] = lines[j].clone()
+            lines[j] = held
+        }
+        let found = grids_in(lines, [])
+        found.len() == 1 && Table.from_cells(found[0]) == Table.from_rows(want)
+    }
+}
+
+test "prose, code and two columns of text are not tables" {
+    let prose = [put("the quick brown fox jumps over the lazy dog again and again", 60, 90 + i * 40) for i in 0..9i64]
+    assert grids_in(prose, []).is_empty()
+    let code = [put("sum += row.price", 60 + i % 3 * 50, 90 + i * 40) for i in 0..9i64]
+    assert grids_in(code, []).is_empty()
+    let menu: Vec<Line> = []
+    for i in 0..9i64 {
+        menu.push(put("Settings", 60, 90 + i * 40))
+        menu.push(put("Open", 300, 90 + i * 40))
+    }
+    assert grids_in(menu, []).is_empty()
+}
+
+priv fn cells_of(rows: [[str]]) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    for r in 0..rows.len() { for c in 0..rows[r].len() { out.push(Cell { text: rows[r][c].clone(), row: r, column: c, area: Area { x: c.to_i64() * 200, y: r.to_i64() * 40, w: 200, h: 40 } }) } }
+    out
+}
+
+test "prices are a table, while wrapped columns and a lone column of words are not" {
+    assert is_table(cells_of([["Boot", "12", "3"], ["Clog", "7", "9"], ["Sandal", "4", "1"]]), [])
+    assert !is_table(cells_of([["the first words of a", "another column that also"], ["column that runs on and", "runs on over several rows"], ["on until it ends here", "until it is over as well"]]), [])
+    assert !is_table(cells_of([["Boot", "·"], ["Clog", "›"], ["Sandal", "·"]]), [])
+    assert !is_table(cells_of([["Boot", "", "", ""], ["", "", "", "7"], ["", "Clog", "", ""]]), [])
+}

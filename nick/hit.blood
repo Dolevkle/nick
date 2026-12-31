@@ -1,0 +1,70 @@
+namespace nick
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ItemKind { Text, Table, Object, Thing }
+
+@derive(Copy, Eq, Show)
+pub enum Size { Whole, Thing, Part, Paragraph, Sentence, Line, Word }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Slice {
+    Whole
+    Words { from: u32, to: u32 }
+    Row { row: u32 }
+    Cell { index: u32 }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Item {
+    pub id: u32
+    pub kind: ItemKind
+    pub area: Area
+    pub part: Slice = .Whole
+}
+
+pub fn Size.smaller(s: Size) -> Size {
+    match s {
+        .Whole => .Thing
+        .Thing => .Part
+        .Part => .Paragraph
+        .Paragraph => .Sentence
+        .Sentence => .Line
+        .Line | .Word => .Word
+    }
+}
+
+pub fn Size.larger(s: Size) -> Size {
+    match s {
+        .Word => .Line
+        .Line => .Sentence
+        .Sentence => .Paragraph
+        .Paragraph => .Part
+        .Part => .Thing
+        .Thing | .Whole => .Whole
+    }
+}
+
+priv fn is_ahead(a: Item, b: Item) -> bool {
+    let by_size = a.area.size().cmp(b.area.size())
+    let by_kind = a.kind.cmp(b.kind)
+    if !(by_size is .Equal) { by_size is .Less } else if !(by_kind is .Equal) { by_kind is .Less } else { a.id < b.id }
+}
+
+pub fn hit(items: [Item], at: Pixel, reach: i64) -> Option<Item> {
+    let best: Option<Item> = .None
+    let nearest = reach * reach
+    for item in items {
+        if item.area.is_empty() { continue }
+        let far = item.area.distance_squared(at)
+        if far > nearest { continue }
+        let wins = match best {
+            .None => true
+            .Some(held) => far < nearest || is_ahead(item, held)
+        }
+        if wins {
+            best = .Some(item)
+            nearest = far
+        }
+    }
+    best
+}

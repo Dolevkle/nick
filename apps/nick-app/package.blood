@@ -1,0 +1,5 @@
+Package {
+    name: "nick-app"
+    entry: "nick_app.main"
+    deps: [Dep { name: "nick" }, Dep { name: "nick.mac", allow_ffi: true }]
+}

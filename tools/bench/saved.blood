@@ -1,0 +1,93 @@
+namespace bench
+
+priv struct Reading {
+    first: Vec<nick.Line> = []
+    lines: Vec<nick.Line> = []
+    tables: Vec<Vec<nick.Cell>> = []
+    things: Vec<nick.Item> = []
+}
+
+priv fn tabbed(kind: str, numbers: [i64], text: str) -> str {
+    let out = kind.clone()
+    for n in numbers { out.push("\t$n") }
+    "$out\t${text.replace("\t", " ").replace("\n", "⏎")}\n"
+}
+
+priv fn push_lines(mut out: str, kind: str, lines: [nick.Line]) {
+    for line in lines {
+        out.push(tabbed(kind, [line.room.from, line.room.to, line.room.top, line.room.bottom], ""))
+        for w in line.words { out.push(tabbed("word", [w.area.x, w.area.y, w.area.w, w.area.h], w.text)) }
+    }
+}
+
+priv fn see_page(path: str) -> Reading needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    assert nick.mac.Mac.open_still(std.ffi.CStr.from_str(path)?, 2.0)
+    let desk = nick.mac.Desk.new("/tmp", .None)
+    let post = nick.mac.Post.new()
+    defer nick.mac.Post.close(move post)
+    let out = Reading {}
+    let e = nick.mac.Happening.blank()
+    let reads: u64 = 0
+    let has_objects = false
+    desk.handle(happening(.KeyDown, 0.0, 0.0), post)?
+    while reads < 2 || !has_objects {
+        nick.mac.Mac.next(mut e)
+        if e.named() == .Some(.PageRead) {
+            reads += 1
+            if reads == 2 && nick.mac.see(0, nick.mac.known_places()[0], false) is .Some(seen) { out = Reading { first: seen.first, lines: seen.lines, tables: seen.tables } }
+        }
+        desk.handle(e, post)?
+        post.read_waiting()
+        if e.named() == .Some(.ObjectsFound) { has_objects = true }
+    }
+    out.things = [item for item in desk.items(0) if item.kind == .Object]
+    out
+}
+
+priv fn save(path: str) needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    let seen = see_page(path)?
+    let out = ""
+    push_lines(mut out, "first", seen.first)
+    push_lines(mut out, "line", seen.lines)
+    for cells in seen.tables {
+        out.push("table\n")
+        for c in cells { out.push(tabbed("cell", [c.row.to_i64(), c.column.to_i64(), c.row_span.to_i64(), c.column_span.to_i64(), c.area.x, c.area.y, c.area.w, c.area.h], c.text)) }
+    }
+    for t in seen.things { out.push(tabbed("thing", [t.id.to_i64(), t.area.x, t.area.y, t.area.w, t.area.h], "")) }
+    std.sys.Fs.write(path.replace(".png", ".read"), std.bytes.of_str(out))?
+}
+
+priv fn load(path: str) -> Reading needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let out = Reading {}
+    let is_first = true
+    let words: Vec<nick.Word> = []
+    let room: Vec<i64> = []
+    let text = std.sys.Fs.read_text(path)?
+    text.push("end\n")
+    for row in text.lines() {
+        let parts = row.split("\t")
+        let n: Vec<i64> = []
+        for i in 1..std.num.max(parts.len(), 2) - 1 { n.push(std.num.parse_i64(parts[i])?) }
+        let said = parts[parts.len() - 1].replace("⏎", "\n")
+        if parts[0] == "word" {
+            words.push(nick.Word { text: said, area: nick.Area { x: n[0], y: n[1], w: n[2], h: n[3] } })
+            continue
+        }
+        if !words.is_empty() {
+            let line = nick.Line { room: nick.Room { from: room[0], to: room[1], top: room[2], bottom: room[3] }, ..nick.Line.from_words(words.clone()) }
+            if is_first { out.first.push(line) } else { out.lines.push(line) }
+            words.clear()
+        }
+        match parts[0] {
+            "first" | "line" => {
+                is_first = parts[0] == "first"
+                room = n.clone()
+            }
+            "table" => out.tables.push([])
+            "cell" => out.tables[out.tables.len() - 1].push(nick.Cell { text: said, row: n[0].to_u64(), column: n[1].to_u64(), row_span: n[2].to_u64(), column_span: n[3].to_u64(), area: nick.Area { x: n[4], y: n[5], w: n[6], h: n[7] } })
+            "thing" => out.things.push(nick.Item { id: n[0].to_u32(), kind: .Object, area: nick.Area { x: n[1], y: n[2], w: n[3], h: n[4] } })
+            _ => {}
+        }
+    }
+    out
+}

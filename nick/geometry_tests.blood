@@ -1,0 +1,64 @@
+namespace nick
+
+priv const SCALES: [f64; 5] = [1.0, 1.25, 1.5, 2.0, 3.0]
+
+priv fn draw_display(mut t: std.Tape) -> Display {
+    Display {
+        id: 1
+        origin: Point { x: t.pick(8000).to_f64() - 4000.0, y: t.pick(8000).to_f64() - 4000.0 }
+        width: t.pick(6000).to_i64() + 1
+        height: t.pick(4000).to_i64() + 1
+        scale: SCALES[t.pick(5)]
+    }
+}
+
+priv fn draw_area(mut t: std.Tape) -> Area {
+    Area { x: t.pick(400).to_i64() - 100, y: t.pick(400).to_i64() - 100, w: t.pick(200).to_i64(), h: t.pick(200).to_i64() }
+}
+
+test "a pixel survives the trip to global points and back on any display" {
+    verify.property(seed: 11, trials: 2000) { mut t =>
+        let d = draw_display(mut t)
+        let at = Pixel { x: t.pick(18000).to_i64(), y: t.pick(12000).to_i64() }
+        d.to_pixel(d.to_point(at)) == at
+    }
+}
+
+test "a point lands within one pixel of where it started" {
+    verify.property(seed: 12, trials: 2000) { mut t =>
+        let d = draw_display(mut t)
+        let p = Point {
+            x: d.origin.x + t.pick(600000).to_f64() / 100.0
+            y: d.origin.y + t.pick(400000).to_f64() / 100.0
+        }
+        let back = d.to_point(d.to_pixel(p))
+        let limit = 0.5 / d.scale + 0.000001
+        (back.x - p.x).abs() <= limit && (back.y - p.y).abs() <= limit
+    }
+}
+
+test "displays that share an edge never claim the same point" {
+    verify.property(seed: 13, trials: 1000) { mut t =>
+        let left = draw_display(mut t)
+        let right = Display { origin: Point { x: left.origin.x + left.width.to_f64(), y: left.origin.y }, ..draw_display(mut t) }
+        let p = Point { x: right.origin.x - 50.0 + t.pick(1000).to_f64() / 10.0, y: left.origin.y + 0.5 }
+        !(left.frame().contains(left.to_pixel(p)) && right.frame().contains(right.to_pixel(p)))
+    }
+}
+
+test "clipping agrees with testing every pixel" {
+    verify.property(seed: 14, trials: 1000) { mut t =>
+        let a = draw_area(mut t)
+        let b = draw_area(mut t)
+        let at = Pixel { x: t.pick(500).to_i64() - 100, y: t.pick(500).to_i64() - 100 }
+        a.clipped(b).contains(at) == (a.contains(at) && b.contains(at))
+    }
+}
+
+test "distance is zero exactly inside the area" {
+    verify.property(seed: 15, trials: 1000) { mut t =>
+        let a = draw_area(mut t)
+        let at = Pixel { x: t.pick(500).to_i64() - 100, y: t.pick(500).to_i64() - 100 }
+        a.is_empty() || (a.distance_squared(at) == 0) == a.contains(at)
+    }
+}

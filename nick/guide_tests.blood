@@ -1,0 +1,53 @@
+namespace nick
+
+priv const TEXT: Item = Item { id: 0, kind: .Text, area: Area { x: 0, y: 0, w: 10, h: 10 } }
+
+test "from the first moment the screen says what to do and how to leave" {
+    let g = Guide.quiet()
+    assert g.hint() == .Quiet
+    g.freeze()
+    assert g.hint() == .Point
+    g.point(.Some(TEXT), .Paragraph, true)
+    for h in [Hint.Point, g.hint()] { assert h.line().contains("Esc to leave") }
+    assert g.hint().line().contains("Click to copy this text")
+}
+
+test "resting on an empty spot says so, but only once everything on the screen was looked for" {
+    let g = Guide.quiet()
+    g.freeze()
+    g.step(5000.0)
+    assert g.hint() == .Point
+    g.settle()
+    assert g.hint() == .Empty
+    g.point(.Some(TEXT), .Whole, false)
+    assert g.hint() != .Empty
+    g.point(.None, .Whole, false)
+    g.step(699.0)
+    assert g.hint() == .Point
+}
+
+test "an early click says it is waiting, and a copy says how to paste until something else is pointed at" {
+    let g = Guide.quiet()
+    g.freeze()
+    g.tell(.Waiting)
+    assert g.hint() == .Waiting
+    g.tell(.Copied { hidden: 2 })
+    g.point(.None, .Whole, false)
+    assert g.hint() == .Copied { hidden: 2 }
+    g.step(60000.0)
+    assert g.hint() == .Copied { hidden: 2 }
+    assert g.hint().line().contains("⌘V") && g.hint().line().contains("2 private details")
+    g.point(.Some(TEXT), .Whole, false)
+    assert g.hint() == .Take { kind: .Text, size: .Whole, can_narrow: false }
+}
+
+test "a waiting click keeps saying so for as long as it waits" {
+    let g = Guide.quiet()
+    g.freeze()
+    g.tell(.Waiting)
+    g.step(60000.0)
+    g.point(.Some(TEXT), .Whole, true)
+    assert g.hint() == .Waiting
+    g.tell(.Empty)
+    assert g.hint().line().contains("Esc to leave")
+}

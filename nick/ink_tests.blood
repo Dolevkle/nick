@@ -1,0 +1,92 @@
+namespace nick
+
+priv const FONT: [(str, [u16; 9]); 8] = [
+    ("a", [0b0000000, 0b0000000, 0b0111100, 0b0000110, 0b0111110, 0b1100110, 0b1100110, 0b0111110, 0b0000000]),
+    ("f", [0b0011100, 0b0110000, 0b1111100, 0b0110000, 0b0110000, 0b0110000, 0b0110000, 0b0110000, 0b0000000]),
+    ("n", [0b0000000, 0b0000000, 0b1111100, 0b1100110, 0b1100110, 0b1100110, 0b1100110, 0b1100110, 0b0000000]),
+    ("u", [0b0000000, 0b0000000, 0b1100110, 0b1100110, 0b1100110, 0b1100110, 0b1101110, 0b0110110, 0b0000000]),
+    ("t", [0b0110000, 0b0110000, 0b1111100, 0b0110000, 0b0110000, 0b0110000, 0b0110110, 0b0011100, 0b0000000]),
+    ("3", [0b0111100, 0b1100110, 0b0000110, 0b0011100, 0b0000110, 0b1100110, 0b1100110, 0b0111100, 0b0000000]),
+    ("{", [0b0001110, 0b0011000, 0b0011000, 0b1110000, 0b0011000, 0b0011000, 0b0011000, 0b0011000, 0b0001110]),
+    ("}", [0b0111000, 0b0001100, 0b0001100, 0b0000111, 0b0001100, 0b0001100, 0b0001100, 0b0001100, 0b0111000]),
+]
+
+priv const WIDE: i64 = 16
+priv const HIGH: i64 = 34
+
+priv fn typed(code: str) -> Picture {
+    let p = Picture.blank(700, 420)
+    for i in 0..p.rgba.len() { p.rgba[i] = 255 }
+    let row: i64 = 0
+    for line in code.lines() {
+        for column in 0..line.len() {
+            for glyph in FONT {
+                if glyph.0 != line[column..column + 1] { continue }
+                for y in 0..18i64 {
+                    for x in 0..14i64 {
+                        if (glyph.1[(y / 2).to_u64()] >> (6 - x / 2).to_u16()) & 1 == 0 { continue }
+                        let at = (((60 + row * HIGH + y) * p.width + 80 + column.to_i64() * WIDE + x) * 4).to_u64()
+                        for c in 0..3u64 { p.rgba[at + c] = 20 }
+                    }
+                }
+            }
+        }
+        row += 1
+    }
+    p
+}
+
+priv fn seen_as(code: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let row: i64 = 0
+    for line in code.lines() {
+        let words: Vec<Word> = []
+        let at: i64 = 0
+        for part in line.split(" ") {
+            let long = part.len().to_i64()
+            if long > 0 { words.push(Word { text: part.clone(), area: Area { x: 80 + at * WIDE, y: 60 + row * HIGH, w: long * WIDE, h: 18 } }) }
+            at += long + 1
+        }
+        if !words.is_empty() { out.push(Line.from_words(move words)) }
+        row += 1
+    }
+    out
+}
+
+priv fn reread(real: str, first: str) -> str { reread_twice(real, first, "") }
+
+priv fn reread_twice(real: str, first: str, second: str) -> str {
+    let p = typed(real)
+    let block = blocks_of(seen_as(first))[0]
+    let lines = Ink.from_picture(p, Pixel { x: 0, y: 0 }, block.area).reread(block, [], seen_as(second))
+    blocks_of(lines)[0].layout().text
+}
+
+test "a line the first reading dropped comes back, learned from the mirrored bracket" {
+    let real = "fun tuna {\n  fan3 aunt {\n    aunt tuna\n  }\n}"
+    assert reread(real, "fun tuna {\n  fan3 aunt {\n    aunt tuna") == real
+}
+
+test "a bracket misread once is corrected by the others of its shape" {
+    let real = "fun tuna {\n  fan3 aunt {\n    aunt tuna {\n  }\n}"
+    assert reread(real, "fun tuna {\n  fan3 aunt (\n    aunt tuna {\n  }\n}") == real
+}
+
+test "a letter is never swapped for another letter" {
+    let real = "fun tuna {\n  fan3 aunt {\n    aunt tuna\n  }\n}"
+    let first = "fun tuna {\n  fan3 aunt {\n    auat tuna\n  }\n}"
+    assert reread(real, first) == first
+}
+
+test "two readings settle a letter by its shape, whichever of them was wrong" {
+    let real = "fun tuna {\n  fan3 aunt {\n    aunt tuna\n  }\n}"
+    let worse = "fun tuna {\n  fan3 aunt {\n    auat tuna\n  }\n}"
+    assert reread_twice(real, worse, real) == real
+    assert reread_twice(real, real, worse) == real
+}
+
+test "when the shape backs neither reading, the first one stays" {
+    let real = "fun tuna {\n  fan3 aunt {\n    aunt tuna\n  }\n}"
+    let first = "fun tuna {\n  fan3 aunt {\n    auxt tuna\n  }\n}"
+    assert reread_twice(real, first, "fun tuna {\n  fan3 aunt {\n    auyt tuna\n  }\n}") == first
+}

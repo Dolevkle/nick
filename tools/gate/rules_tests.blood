@@ -1,0 +1,150 @@
+namespace gate
+
+priv fn rules_of(found: Vec<Finding>) -> Vec<Rule> { [f.rule for f in found] }
+
+priv const PLANTED: [(str, Rule); 19] = [
+    ("priv fn a() { b(); }\nlet x = 1;", .TrailingSemicolon),
+    ("fn helper() {}", .BareItem),
+    ("@derive(Copy) struct Door {}", .BareItem),
+    ("test \"inline\" { assert true }", .InlineTest),
+    ("    provide { std.Unsafe } {", .UnsafeService),
+    ("    .Idle => 1\n    _ => 0", .WildcardArm),
+    ("    let mut n: u64 = 0", .RetiredForm),
+    ("    xs.map(|x| x + 1)", .RetiredForm),
+    ("    let y: Option<u64> = Option.None", .RetiredForm),
+    ("    dbg(n)", .LeftoverDebug),
+    ("pub fn get_name() -> str { n }", .GetterPrefix),
+    ("pub fn Door.get_name(d: Door) -> str { n }", .GetterPrefix),
+    ("pub fn a() -> i64 needs { std.sys.Clock } { 1 }", .HostInCore),
+    ("    let t = std.perf.now_ns()", .HostInCore),
+    ("/// hand: unavoidable", .Comment),
+    ("    let quote = '\"' // why", .Comment),
+    ("    // https without a link", .Comment),
+    ("pub extern service Libc {}", .ForeignCall),
+    ("    let y = region { x }", .RetiredForm),
+]
+
+test "every planted Blood violation is caught by its own rule and no other" {
+    for row in PLANTED {
+        let found = rules_of(scan_text("nick/a.blood", row.0))
+        assert found.len() == 1
+        assert found[0] == row.1
+    }
+}
+
+test "clean code, strings, comments and literal matches raise nothing" {
+    let clean = "pub fn a(n: u64) -> u64 {\n    // https://example.com/rule let mut x;\n    let s = \"dbg(1); // fn b\"\n    match n {\n        0 => 1\n        _ => 2\n    }\n}"
+    assert scan_text("nick/a.blood", clean).is_empty()
+}
+
+test "a wildcard after one enum match closes does not taint the next match" {
+    let two = "    match a {\n        .On => 1\n    }\n    match n {\n        0 => 1\n        _ => 2\n    }"
+    assert scan_text("nick/a.blood", two).is_empty()
+}
+
+test "grab-bag names are refused as files and folders" {
+    assert rules_of(scan_text("nick/util.blood", "")) == [Rule.GrabBagFile]
+    assert rules_of(scan_text("nick/common/a.blood", "")) == [Rule.GrabBagFile]
+}
+
+test "tests may live in test files and foreign calls in the mac package" {
+    assert scan_text("nick/a_tests.blood", "test \"t\" { assert true }").is_empty()
+    assert scan_text("nick/mac/host.blood", "pub extern service Sys {").is_empty()
+}
+
+test "the native shim may not reach the network or the disk" {
+    assert rules_of(scan_text("nick/mac/native/a.m", "[NSURLSession sharedSession];")) == [Rule.NetworkUse]
+    assert rules_of(scan_text("nick/mac/native/a.m", "[d writeToFile:p atomically:YES];")) == [Rule.FrameToDisk]
+    assert rules_of(scan_text("apps/a.m", "")) == [Rule.ForeignSource]
+    assert rules_of(scan_text("tools/gate/a.m", "")) == [Rule.ForeignSource]
+    assert scan_text("tools/live/a.m", "").is_empty()
+    assert rules_of(scan_text("tools/live/a.m", "[NSURLSession sharedSession];")) == [Rule.NetworkUse]
+}
+
+test "the native shim may ask an app where things are, but not what they say" {
+    assert rules_of(scan_text("nick/mac/native/a.m", "wanted = @[ @\"AXRole\", @\"AXValue\" ];")) == [Rule.AppText]
+    assert rules_of(scan_text("nick/mac/native/a.m", "copy(element, kAXTitleAttribute);")) == [Rule.AppText]
+    assert scan_text("nick/mac/native/a.m", "wanted = @[ @\"AXRole\", @\"AXFrame\" ]; AXValueGetValue(v, kAXValueTypeCGRect, &f);").is_empty()
+}
+
+test "native code and scripts may only comment with a link" {
+    assert rules_of(scan_text("nick/mac/native/a.m", "int a; // why")) == [Rule.Comment]
+    assert rules_of(scan_text("nick/mac/native/a.m", "/* why")) == [Rule.Comment]
+    assert scan_text("nick/mac/native/a.m", "// https://example.com/rule").is_empty()
+    assert rules_of(scan_text("a.yml", "a: 1\n  # why")) == [Rule.Comment]
+    assert scan_text("a.sh", "#!/bin/sh\necho '#'").is_empty()
+    assert rules_of(scan_text("a.mjs", "go('x//y') // why")) == [Rule.Comment]
+    assert scan_text("a.mjs", "go(`http://a.b/$${c}`, 'x//y')").is_empty()
+}
+
+test "agent guides stay short, linked and free of line numbers" {
+    let long = Vec.filled<u8>(MAX_AGENT_GUIDE_BYTES + 1, 'a').to_str()?
+    assert rules_of(scan_guide("AGENTS.md", long, { _ => true })) == [Rule.LongAgentGuide]
+    assert rules_of(scan_guide("AGENTS.md", "[a](gone.md)", { _ => false })) == [Rule.BrokenLink]
+    assert rules_of(scan_guide("AGENTS.md", "see session.blood:12", { _ => true })) == [Rule.LineReference]
+    assert scan_guide("AGENTS.md", "[a](here.md) and [b](https://x.y)", { p => p == "here.md" }).is_empty()
+}
+
+test "a file naming another Blood version than the workspace is refused" {
+    let pin = pinned_version("Workspace {\n    toolchain: \"1.2.3\"\n}")
+    assert pin == "1.2.3"
+    assert scan_pin("a", "uses 1.2.3", pin).is_empty()
+    assert rules_of(scan_pin("a", "uses 1.2.4", pin)) == [Rule.VersionDrift]
+    assert rules_of(scan_pin("a", "uses 1.2.4", pinned_version(""))) == [Rule.VersionDrift]
+}
+
+priv const HIDDEN: [(str, str); 22] = [
+    ("a.blood", "let a = 1 // \"\"\"\nlet b = 2 // why"),
+    ("a.blood", "let a = \"\"\"\ntext\n\"\"\" // why"),
+    ("a.blood", "// https://"),
+    ("a.blood", "let a = \"$${b(\"//\")}\" // why"),
+    ("tools/live/a.m", "/* https://example.com/rule\nand prose */"),
+    ("tools/live/a.m", "char *a = \"b\\\nc\"; // why"),
+    ("tools/live/a.swift", "let a = \"\"\"\n//\n\"\"\" // why"),
+    ("tools/live/a.swift", "let a = #\"\\\"# // why"),
+    ("tools/live/a.metal", "int a; /* why */"),
+    ("a.sh", "x=1  # why"),
+    ("a.sh", ": 'why'"),
+    ("a.sh", "true\n#! why"),
+    ("a.py", "x = 1  # why"),
+    ("a.py", "def a():\n    \"\"\"why\"\"\""),
+    ("a.py", "x = 1  # type: ignore"),
+    ("a.yml", "a: don't  # why\nb: 1"),
+    ("a.yaml", "# why"),
+    ("a.html", "<p>a</p><!-- why -->"),
+    ("a.plist", "<!-- why -->"),
+    ("a.json", "{ \"a\": 1 } // why"),
+    (".gitignore", "# why"),
+    ("docs/a.md", "text <!-- why -->"),
+]
+
+test "a comment cannot hide behind strings, languages or a bare https" {
+    let missed = [row.1.clone() for row in HIDDEN if !rules_of(scan_text(row.0, row.1)).contains(Rule.Comment)]
+    assert missed == []
+}
+
+priv const HONEST: [(str, str); 8] = [
+    ("nick/a.blood", "let a = \"http://a\"\nlet b = \"$${c(\"//\")} // no\"\nlet d = '/'"),
+    ("nick/a.blood", "let a = \"\"\"\n// text\nfn b() {}\n\"\"\""),
+    ("tools/live/a.swift", "let a = \"\\(b(\"//\"))//\""),
+    ("tools/live/a.m", "char a = '\"', b = '/'; puts(\"/*\");"),
+    ("a.sh", "#!/bin/sh\necho \"$$#\" '# no' \"$${1#x}\""),
+    ("a.py", "x = '''\n# text\n'''"),
+    ("a.yml", "a: b#c"),
+    ("docs/a.md", "# Title\n\n`// code`"),
+]
+
+test "text that only looks like a comment is left alone" {
+    let blamed = [row.1.clone() for row in HONEST if !scan_text(row.0, row.1).is_empty()]
+    assert blamed == []
+}
+
+test "a file the scan cannot read is refused, not skipped" {
+    assert rules_of(scan_text("nick/a.cpp", "")) == [Rule.UnknownKind]
+}
+
+test "a lint may not be switched off" {
+    assert rules_of(scan_text("blood-lint.json", "{\"allow\": [\"unused_local\"]}")) == [Rule.Silenced]
+    assert rules_of(scan_text("tools/live/a.m", "#pragma clang diagnostic ignored \"-Wall\"")) == [Rule.Silenced]
+    assert rules_of(scan_text("tools/live/a.swift", "class A: @unchecked Sendable {}")) == [Rule.Silenced]
+}

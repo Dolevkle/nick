@@ -1,0 +1,170 @@
+namespace nick.mac
+
+priv const STRIP: i64 = 128
+priv const MOST_LOOKS: u64 = 12
+priv const MARKS_ROOM: u64 = 12000
+priv const LETTERS_ROOM: u64 = 16000
+
+pub enum Job {
+    Read { frame: nick.FrameId, place: Place, is_first: bool }
+    Make(Order)
+    Group { page: nick.Page, place: Place }
+}
+
+pub enum Found {
+    Page { page: nick.Page, figures: Vec<Thing> }
+    Made(Made)
+    Grouped { page: nick.Page }
+}
+
+pub struct Seen {
+    pub picture: nick.Picture
+    pub first: Vec<nick.Line>
+    pub lines: Vec<nick.Line>
+    pub tables: Vec<Vec<nick.Cell>>
+}
+
+pub struct Post {
+    pub jobs: std.sync.Channel<Job>
+    pub found: std.sync.Channel<Found>
+}
+
+pub fn Found.turn(f: Found) -> u64 {
+    match f {
+        .Page { page, .. } | .Grouped { page } => page.frame().turn
+        .Made(made) => made.turn
+    }
+}
+
+pub fn Post.new() -> Post { Post { jobs: std.sync.Channel.new(0), found: std.sync.Channel.new(0) } }
+
+pub fn Post.close(move p: Post) {
+    std.sync.Channel.release(move p.jobs)
+    std.sync.Channel.release(move p.found)
+}
+
+pub fn Post.read_on(p: Post) needs { Mac } {
+    while (try p.jobs.recv()) is .Ok(job) { p.finish(job) }
+}
+
+pub fn Post.read_waiting(p: Post) needs { Mac } {
+    if p.jobs.try_recv() is .Ok(job) { p.finish(job) }
+}
+
+priv fn Post.finish(p: Post, job: Job) needs { Mac } {
+    let found: Found = match job {
+        .Make(order) => {
+            let .Some(made) = make(order) else { return }
+            .Made(made)
+        }
+        .Group { page, place } => {
+            let .Some(picture) = whole_picture(page.frame().display, place.shown().frame()) else { return }
+            .Grouped { page: grouped(page, picture, place) }
+        }
+        .Read { frame, place, is_first } => {
+            let .Some(seen) = see(frame.display, place, is_first) else { return }
+            let page = grouped(nick.Page.read(frame, seen.first, seen.lines, seen.tables), seen.picture, place)
+            .Page { page, figures: if is_first { figures_on(page, seen.picture, place) } else { [] } }
+        }
+    }
+    let turn = found.turn()
+    let _ = p.found.try_send(found)
+    Mac.found(turn, 0)
+}
+
+priv fn grouped(page: nick.Page, picture: nick.Picture, place: Place) -> nick.Page needs { Mac } {
+    let display = page.frame().display
+    let nothing: Vec<i32> = []
+    let numbers: Vec<i32> = Vec.filled<i32>(Mac.nodes(display, mut nothing), 0)
+    let _ = Mac.nodes(display, mut numbers)
+    let unit = std.num.max(place.scale.to_i64(), 1)
+    let nodes = nodes_from(numbers)
+    let things = nick.Things.read(page, nick.shapes_in(picture, unit), page.passages(picture, nodes), nodes, picture.bounds(), unit)
+    page.with_things(things)
+}
+
+priv fn whole_picture(display: u32, full: nick.Area) -> Option<nick.Picture> needs { Mac } {
+    let whole = nick.Picture.blank(full.w, full.h)
+    let y: i64 = 0
+    while y < full.h {
+        let h = std.num.min(STRIP, full.h - y)
+        let from = (y * full.w * 4).to_u64()
+        if !Mac.read_pixels(display, 0, y, full.w, h, mut whole.rgba[from..from + (h * full.w * 4).to_u64()]) { return .None }
+        y += h
+    }
+    .Some(whole)
+}
+
+priv fn figures_on(page: nick.Page, picture: nick.Picture, place: Place) -> Vec<Thing> {
+    let text = [item.area for item in page.items()]
+    let out: Vec<Thing> = []
+    for f in nick.figures_in(picture, text) { out.push(Thing.from_mask(FIRST_FIGURE + out.len().to_u32(), page.frame().display, place, f.area, f.alpha)) }
+    out
+}
+
+pub fn see(display: u32, place: Place, is_first: bool) -> Option<Seen> needs { Mac } {
+    let picture = whole_picture(display, place.shown().frame())?
+    let no_marks: Vec<i32> = []
+    let nothing: Vec<u8> = []
+    let marks: Vec<i32> = Vec.filled<i32>(Mac.marks(display, mut no_marks), 0)
+    let _ = Mac.marks(display, mut marks)
+    let letters: Vec<u8> = Vec.filled<u8>(Mac.letters(display, mut nothing), 0)
+    let _ = Mac.letters(display, mut letters)
+    let reading = Reading.from_marks(marks, letters)
+    let tables = reading.tables.clone()
+    let rooms = picture.rooms(reading.lines)
+    for a in reading.turned { rooms.doubt(nick.Area { x: a.x - a.h / 4, y: a.y - a.h / 4, w: a.w + a.h / 2, h: a.h * 3 / 2 }) }
+    let first = look_again(picture, rooms)
+    let second: Vec<nick.Line> = []
+    if !is_first {
+        let cards = picture.rooms(first)
+        cards.doubt_cards(picture)
+        for i in 0..std.num.min(cards.doubts.len(), MOST_LOOKS) {
+            let seen = look_at(picture, cards.doubts[i])
+            if seen.turned.is_empty() { nick.compared(mut first, mut second, cards.doubts[i], seen.lines) }
+        }
+        first = picture.rooms(first).lines
+    }
+    for cells in nick.grids_in(first, tables) { tables.push(cells.clone()) }
+    let lines: Vec<nick.Line> = []
+    if reread(picture, nick.passages(first, tables), second, mut lines) {
+        let grown = picture.rooms(lines)
+        grown.doubt_new(first)
+        let once = look_again(picture, grown)
+        lines = []
+        let _ = reread(picture, nick.passages(once, tables), second, mut lines)
+    }
+    let rooms = picture.rooms(lines)
+    .Some(Seen { picture, first: reading.lines, lines: picture.spaced(rooms.lines), tables })
+}
+
+priv fn look_at(picture: nick.Picture, at: nick.Area) -> Reading needs { Mac } {
+    let marks: Vec<i32> = Vec.filled<i32>(MARKS_ROOM, 0)
+    let letters: Vec<u8> = Vec.filled<u8>(LETTERS_ROOM, 0)
+    let count = Mac.read_part(at.w, at.h, picture.part(at).rgba, mut marks, mut letters)
+    Reading.from_marks(marks[..count], letters)
+}
+
+priv fn look_again(picture: nick.Picture, rooms: nick.Rooms) -> Vec<nick.Line> needs { Mac } {
+    let lines = rooms.lines.clone()
+    if rooms.doubts.is_empty() { return lines }
+    for i in 0..std.num.min(rooms.doubts.len(), MOST_LOOKS) {
+        let at = rooms.whole(picture, rooms.doubts[i])
+        let seen = look_at(picture, at)
+        if seen.turned.is_empty() { lines = nick.second_look(lines, at, seen.lines) }
+    }
+    picture.rooms(lines).lines
+}
+
+priv fn reread(picture: nick.Picture, passages: [nick.Block], second: [nick.Line], mut out: Vec<nick.Line>) -> bool {
+    let has_grown = false
+    for i in 0..passages.len() {
+        let near = passages[i].surroundings(picture.bounds())
+        let others: Vec<nick.Line> = []
+        for k in 0..passages.len() { if k != i { for line in passages[k].lines { others.push(line.clone()) } } }
+        let better = nick.Ink.from_picture(picture.part(near), nick.Pixel { x: near.x, y: near.y }, passages[i].area).reread(passages[i], others, second)
+        if better.len() > passages[i].row_count() { has_grown = true }
+        for line in better { out.push(line.clone()) }
+    }
+    has_grown
+}

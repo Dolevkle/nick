@@ -1,0 +1,228 @@
+namespace nick.mac
+
+priv const SHOWN: u32 = 1
+priv const FRAME: u32 = 2
+priv const DRAGGING: u32 = 4
+priv const WET: u32 = 8
+
+priv fn event(kind: Kind, turn: u64) -> Happening { Happening { kind: kind.number(), turn, x: 60.0, y: 45.0, ms: 16.0, ..Happening.blank() } }
+
+priv fn open(name: str) -> Desk needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    let .Ok(png) = try image.png_encode(image.Image { w: 800, h: 600, pixels: Vec.filled<u8>(800 * 600 * 4, 255) }) else { return Desk.new(name, .None) }
+    let path = "${name}/still.png"
+    std.sys.Fs.write(path, png)?
+    assert Mac.open_still(std.ffi.CStr.from_str(path)?, 1.0)
+    Desk.new(name, .None)
+}
+
+priv fn page(turn: u64, text: str) -> nick.Page {
+    let line = nick.Line.from_words([nick.Word { text: text.clone(), area: nick.Area { x: 40, y: 36, w: 200, h: 18 } }])
+    nick.Page.read(nick.FrameId { turn, display: 0 }, [line.clone()], [line.clone()], [])
+}
+
+priv fn freeze(mut d: Desk, post: Post, turn: u64) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    d.handle(event(.KeyDown, turn), post)?
+    d.handle(event(.Captured, turn), post)?
+}
+
+priv fn find(mut d: Desk, post: Post, turn: u64, text: str) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    let _ = post.found.try_send(.Page { page: page(turn, text), figures: [] })
+    d.handle(event(.PageFound, turn), post)?
+    d.handle(event(.ObjectsFound, turn), post)?
+}
+
+priv fn wait(mut d: Desk, post: Post, ticks: u64) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    for _ in 0..ticks { d.handle(event(.Ticked, d.session.turn), post)? }
+}
+
+test "a tap right after a drop, then Esc, leaves no picture on the screen" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move folder)?
+        provide { Mac, std.mem.Arena } {
+            let d = open(folder.path())?
+            let post = Post.new()
+            defer Post.close(move post)
+            freeze(mut d, post, 1)?
+            find(mut d, post, 1, "hello")?
+            d.handle(event(.Pulled, 1), post)?
+            assert Mac.held() & DRAGGING != 0
+            d.handle(event(.DragEnded, 1), post)?
+            wait(mut d, post, 3)?
+            freeze(mut d, post, 2)?
+            assert Mac.held() == SHOWN | FRAME
+            d.handle(event(.Escaped, 2), post)?
+            assert Mac.held() == 0
+        }
+    }
+}
+
+test "text that is found after Esc is thrown away" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move folder)?
+        provide { Mac, std.mem.Arena } {
+            let d = open(folder.path())?
+            let post = Post.new()
+            defer Post.close(move post)
+            freeze(mut d, post, 1)?
+            d.handle(event(.Escaped, 1), post)?
+            find(mut d, post, 1, "hello")?
+            assert d.pages()[0].is_none()
+        }
+    }
+}
+
+test "a grab made ready before a private detail was found is thrown away" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move folder)?
+        provide { Mac, std.mem.Arena } {
+            let d = open(folder.path())?
+            let post = Post.new()
+            defer Post.close(move post)
+            freeze(mut d, post, 1)?
+            find(mut d, post, 1, "jane.doe#example.com")?
+            wait(mut d, post, 6)?
+            let _ = post.found.try_send(.Page { page: page(1, "jane.doe@example.com"), figures: [] })
+            post.read_waiting()
+            d.handle(event(.PageFound, 1), post)?
+            assert d.ready.is_none()
+            d.handle(event(.PageFound, 1), post)?
+            assert d.aim().is_some() && d.ready.is_none()
+        }
+    }
+}
+
+test "one picture going stale does not delete the picture of the next drag" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move folder)?
+        provide { Mac, std.mem.Arena } {
+            let d = open(folder.path())?
+            let post = Post.new()
+            defer Post.close(move post)
+            d.sent = [Sent { turn: 1, path: "${folder.path()}/1.png" }, Sent { turn: 2, path: "${folder.path()}/2.png" }]
+            for s in d.sent { std.sys.Fs.write(s.path, [1])? }
+            d.handle(event(.Cooled, 1), post)?
+            assert std.sys.Fs.read("${folder.path()}/2.png")? == [1]
+            assert (try std.sys.Fs.read("${folder.path()}/1.png")) is .Err(_)
+            assert d.sent.len() == 1 && d.sent[0].turn == 2
+        }
+    }
+}
+
+test "only the first report of a page starts the close look" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move folder)?
+        provide { Mac, std.mem.Arena } {
+            let d = open(folder.path())?
+            let post = Post.new()
+            defer Post.close(move post)
+            freeze(mut d, post, 1)?
+            d.handle(event(.PageRead, 1), post)?
+            d.handle(event(.PageRead, 1), post)?
+            let firsts: u64 = 0
+            while post.jobs.try_recv() is .Ok(job) { if job is .Read { is_first: true, .. } { firsts += 1 } }
+            assert firsts == 1
+        }
+    }
+}
+
+priv fn prose() -> nick.Page {
+    let lines: Vec<nick.Line> = []
+    for row in 0..2i64 {
+        let words = [nick.Word { text: "blood", area: nick.Area { x: 40 + i * 80, y: 36 + row * 26, w: 74, h: 18 } } for i in 0..6i64]
+        lines.push(nick.Line.from_words(move words))
+    }
+    nick.Page.read(nick.FrameId { turn: 1, display: 0 }, lines, lines, [])
+}
+
+test "each step to a smaller size changes the ring, and going back ends where it began" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move folder)?
+        provide { Mac, std.mem.Arena } {
+            let d = open(folder.path())?
+            let post = Post.new()
+            defer Post.close(move post)
+            freeze(mut d, post, 1)?
+            let _ = post.found.try_send(.Page { page: prose(), figures: [] })
+            d.handle(event(.PageFound, 1), post)?
+            d.handle(event(.ObjectsFound, 1), post)?
+            wait(mut d, post, 1)?
+            let began = d.aim()
+            let seen: Vec<Option<Aim>> = [began]
+            for button in [1u32, 1, 1, 2, 2] {
+                let turned = event(.Sized, 1)
+                turned.button = button
+                d.handle(turned, post)?
+                seen.push(d.aim())
+            }
+            assert began.is_some() && seen[1] != seen[0] && seen[2] != seen[1]
+            assert seen[3] == seen[2]
+            assert seen[4] == seen[1] && seen[5] == began
+        }
+    }
+}
+
+test "a role number nobody knows is skipped, and the rest of the tree is kept" {
+    let nodes = nodes_from([99, 1, 0, 0, 10, 10, -1, 1, 0, 0, 10, 10, 8, 2, 5, 6, 70, 20, 7, 3])
+    assert nodes.len() == 1
+    assert nodes[0].role == .Secret && nodes[0].depth == 2 && nodes[0].area == nick.Area { x: 5, y: 6, w: 70, h: 20 }
+}
+
+test "when reading ends, blood stays with the item under the pointer" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move folder)?
+        provide { Mac, std.mem.Arena } {
+            let d = open(folder.path())?
+            let post = Post.new()
+            defer Post.close(move post)
+            freeze(mut d, post, 1)?
+            let near = nick.Line.from_words([nick.Word { text: "here", area: nick.Area { x: 40, y: 36, w: 200, h: 18 } }])
+            let far = nick.Line.from_words([nick.Word { text: "there", area: nick.Area { x: 500, y: 500, w: 200, h: 18 } }])
+            let _ = post.found.try_send(.Page { page: nick.Page.read(nick.FrameId { turn: 1, display: 0 }, [near.clone(), far.clone()], [near, far], []), figures: [] })
+            d.handle(event(.PageFound, 1), post)?
+            d.handle(event(.ObjectsFound, 1), post)?
+            assert d.items(0).len() == 2
+            let drops: Vec<f32> = []
+            for _ in 0..60u64 {
+                wait(mut d, post, 1)?
+                d.feel.pack_drops(mut drops)
+                for i in 0..drops.len() / 3 { assert drops[i * 3] < 300.0 && drops[i * 3 + 1] < 130.0 }
+            }
+        }
+    }
+}
+
+test "a frame that was still waiting when Nick leaves draws no blood" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move folder)?
+        provide { Mac, std.mem.Arena } {
+            let d = open(folder.path())?
+            let post = Post.new()
+            defer Post.close(move post)
+            for leave in [Kind.Escaped, .KeyDown, .Interrupted] {
+                let turn = d.session.turn + 1
+                freeze(mut d, post, turn)?
+                find(mut d, post, turn, "hello")?
+                wait(mut d, post, 3)?
+                assert Mac.held() & WET != 0
+                d.handle(event(leave, turn), post)?
+                wait(mut d, post, 1)?
+                assert Mac.held() == 0
+            }
+            freeze(mut d, post, d.session.turn + 1)?
+            find(mut d, post, d.session.turn, "hello")?
+            d.handle(event(.Pulled, d.session.turn), post)?
+            wait(mut d, post, 30)?
+            d.handle(event(.DragEnded, d.session.turn), post)?
+            wait(mut d, post, 30)?
+            assert Mac.held() == 0
+        }
+    }
+}

@@ -1,0 +1,66 @@
+namespace nick
+
+priv fn is_near(a: f32, b: f32, room: f32) -> bool { (a - b).abs() <= room }
+
+test "an outline is one closed loop of even steps around the area" {
+    verify.property(seed: 81, trials: 400) { mut t =>
+        let x = t.pick(2000).to_f32() - 500.0
+        let y = t.pick(2000).to_f32() - 500.0
+        let w = 1.0 + t.pick(1500).to_f32()
+        let h = 1.0 + t.pick(900).to_f32()
+        let o = Outline.around(x, y, w, h, 7.0)
+        let step = o.length() / OUTLINE_SPOTS.to_f32()
+        let good = o.spots().len() == OUTLINE_SPOTS
+        for i in 0..OUTLINE_SPOTS {
+            let a = o.spots()[i]
+            let b = o.spots()[(i + 1) % OUTLINE_SPOTS]
+            if distance(a, b) > step * 1.2 + 0.1 { good = false }
+            let inside = a.x > x + 0.1 && a.x < x + w - 0.1 && a.y > y + 0.1 && a.y < y + h - 0.1
+            if inside { good = false }
+            if a.x < x - 7.1 || a.x > x + w + 7.1 || a.y < y - 7.1 || a.y > y + h + 7.1 { good = false }
+        }
+        good
+    }
+}
+
+test "outward points away from the area on every side" {
+    let o = Outline.around(100.0, 100.0, 400.0, 200.0, 7.0)
+    let middle = o.middle()
+    assert is_near(middle.x, 300.0, 2.0) && is_near(middle.y, 200.0, 2.0)
+    for i in 0..32u64 {
+        let seat = i.to_f32() / 32.0
+        let at = o.at(seat)
+        let away = o.outward(seat)
+        assert (at.x - middle.x) * away.x + (at.y - middle.y) * away.y > 0.0
+    }
+}
+
+test "a disc traced from its mask has the disc's length and stays outside it" {
+    let disc = Shape { width: 60, height: 60, alpha: [] }
+    for y in 0..60i64 { for x in 0..60i64 { disc.alpha.push(if (x - 30) * (x - 30) + (y - 30) * (y - 30) <= 400 { 255 } else { 0 }) } }
+    let o = Outline.from_shape(disc).grown(2.0, 100.0, 50.0, 6.0)
+    for s in o.spots() {
+        let dx = s.x - 161.0
+        let dy = s.y - 111.0
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        assert far > 40.0 && far < 52.0
+    }
+}
+
+test "an empty or single pixel mask still gives a usable outline" {
+    let none = Outline.from_shape(Shape { width: 0, height: 0, alpha: [] })
+    assert none.spots().len() == OUTLINE_SPOTS
+    let dot = Outline.from_shape(Shape { width: 1, height: 1, alpha: [255] }).grown(4.0, 0.0, 0.0, 6.0)
+    assert dot.spots().len() == OUTLINE_SPOTS
+    for s in dot.spots() { assert std.f32.is_finite(s.x) && std.f32.is_finite(s.y) }
+}
+
+test "a ring around a sentence follows its rows and leaves out what is before and after it" {
+    let rows = [Spread { x: 300.0, y: 100.0, w: 200.0, h: 20.0 }, Spread { x: 100.0, y: 130.0, w: 400.0, h: 20.0 }, Spread { x: 100.0, y: 160.0, w: 90.0, h: 20.0 }]
+    let o = Outline.around_rows(rows, 7.0)
+    for s in o.spots() {
+        for r in rows { assert !(s.x > r.x && s.x < r.x + r.w && s.y > r.y && s.y < r.y + r.h) }
+        assert !(s.x < 290.0 && s.y < 122.0) && !(s.x > 200.0 && s.y > 158.0)
+    }
+    assert is_near(o.thin(), 94.0, 2.0)
+}

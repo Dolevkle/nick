@@ -1,0 +1,6 @@
+Package {
+    name: "nick"
+    caps: []
+    deps: [Dep { name: "image", source: .Blood }, Dep { name: "motion", source: .Blood }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

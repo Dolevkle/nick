@@ -1,0 +1,35 @@
+namespace nick.mac
+
+pub const FIRST_FIGURE: u32 = 1000
+pub const GLOW_GAP: f32 = 7.0
+
+priv const SHAPE_STEP: i64 = 4
+
+pub struct Thing {
+    pub item: nick.Item
+    pub display: u32
+    pub alpha: Vec<u8>
+    pub outline: nick.Outline
+}
+
+pub fn Thing.from_mask(id: u32, display: u32, place: Place, area: nick.Area, alpha: [u8]) -> Thing {
+    let spread = place.spread(area)
+    let shape = nick.Shape.from_alpha(alpha, area.w, area.h, SHAPE_STEP)
+    let outline = nick.Outline.from_shape(shape).grown(SHAPE_STEP.to_f32() / place.scale.to_f32(), spread.x, spread.y, GLOW_GAP - 1.0)
+    Thing { item: nick.Item { id, kind: .Object, area }, display, alpha: alpha.to_vec(), outline }
+}
+
+pub fn Thing.is_figure(t: Thing) -> bool { t.item.id >= FIRST_FIGURE }
+
+pub fn Place.shown(p: Place) -> nick.Display {
+    nick.Display { id: p.id, origin: nick.Point { x: p.x, y: p.y }, width: p.width.to_i64(), height: p.height.to_i64(), scale: p.scale }
+}
+
+pub fn Place.spread(p: Place, a: nick.Area) -> nick.Spread {
+    nick.Spread {
+        x: (p.x + a.x.to_f64() / p.scale).to_f32()
+        y: (p.y + a.y.to_f64() / p.scale).to_f32()
+        w: (a.w.to_f64() / p.scale).to_f32()
+        h: (a.h.to_f64() / p.scale).to_f32()
+    }
+}

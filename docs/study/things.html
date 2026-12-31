@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang=en>
+<meta charset=utf-8>
+<title>What would you take?</title>
+<style>
+body { margin: 0; font: 16px/1.5 -apple-system, sans-serif; color: #1d1d1f; background: #f4f4f2 }
+header { display: flex; gap: 16px; align-items: center; padding: 14px 20px; width: 1240px }
+p { margin: 0; flex: 1 }
+button { font: inherit; padding: 8px 16px }
+#screen { position: relative; width: 1280px; height: 760px; overflow: hidden }
+iframe { position: absolute; left: 0; width: 1280px; height: 3040px; border: 0 }
+#glass { position: absolute; inset: 0; cursor: crosshair; touch-action: none }
+#dot { position: absolute; width: 14px; height: 14px; margin: -9px; border: 2px solid #fff; border-radius: 50%; background: #d40000; pointer-events: none }
+#box { position: absolute; border: 3px solid #0a64ff; background: #0a64ff22; box-sizing: border-box; pointer-events: none }
+textarea { box-sizing: border-box; width: 1240px; height: 420px; margin: 0 20px; font: 13px/1.5 Menlo, monospace }
+[hidden] { display: none !important }
+</style>
+<header>
+<p id=ask>You point at the red dot. Draw a box around the thing you would expect to take.</p>
+<output id=count></output>
+<button id=none>There is nothing to take</button>
+<button id=next disabled>Next</button>
+</header>
+<div id=screen><iframe src="../../tools/audit/things.html" title="A made-up screen" tabindex=-1></iframe><div id=glass><div id=dot></div><div id=box hidden></div></div></div>
+<textarea id=result hidden readonly aria-label="Results"></textarea>
+<script>
+const POINTS = [
+  [0, 421, 567, 285, 530, 161, 53],
+  [2, 269, 482, 258, 440, 64, 85],
+  [3, 758, 379, 748, 369, 70, 22],
+  [1, 400, 640],
+  [3, 622, 487, 460, 447, 200, 58],
+  [1, 264, 428, 226, 408, 265, 40],
+  [3, 386, 255, 245, 79, 166, 252],
+  [0, 1095, 230, 1030, 218, 80, 18],
+  [2, 1148, 188, 630, 137, 610, 72],
+  [3, 798, 437, 750, 429, 102, 18],
+  [2, 515, 256, 461, 239, 108, 34],
+  [3, 980, 302, 748, 248, 464, 108],
+  [1, 1209, 148, 1117, 125, 109, 33],
+  [3, 462, 155, 441, 91, 142, 128],
+  [0, 300, 200],
+  [2, 786, 464, 741, 446, 91, 36]
+];
+const byId = id => document.getElementById(id);
+const answers = [];
+let at = 0, from = null, box = null;
+
+const show = () => {
+  const [page, x, y] = POINTS[at];
+  document.querySelector("iframe").style.top = `${-760 * page}px`;
+  byId("dot").style.cssText = `left:${x}px;top:${y}px`;
+  byId("count").textContent = `${at + 1} of ${POINTS.length}`;
+  byId("box").hidden = true;
+  byId("next").disabled = true;
+  box = null;
+};
+
+const place = event => {
+  const edge = byId("glass").getBoundingClientRect();
+  return [event.clientX - edge.left, event.clientY - edge.top].map(Math.round);
+};
+
+const shared = (a, b) => {
+  if (!a || !b) return a || b ? 0 : 100;
+  const wide = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]), tall = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
+  const both = Math.max(0, wide) * Math.max(0, tall);
+  return Math.round(100 * both / (a[2] * a[3] + b[2] * b[3] - both));
+};
+
+const finish = () => {
+  const rows = answers.map((mine, i) => {
+    const [page, x, y, ...nick] = POINTS[i], theirs = nick.length ? nick : null;
+    return [page, `${x},${y}`, mine ? mine.join(",") : "nothing", theirs ? theirs.join(",") : "nothing", `${shared(mine, theirs)}%`].join("\t");
+  });
+  byId("result").value = ["page\tdot\tperson\tNick\tshared", ...rows].join("\n");
+  byId("result").hidden = false;
+  byId("screen").hidden = true;
+  byId("next").hidden = byId("none").hidden = true;
+  byId("ask").textContent = "Thank you. Copy this into the notes.";
+};
+
+const answer = value => {
+  answers.push(value);
+  at += 1;
+  if (at < POINTS.length) show();
+  else finish();
+};
+
+byId("glass").onpointerdown = event => {
+  byId("glass").setPointerCapture(event.pointerId);
+  from = place(event);
+};
+byId("glass").onpointermove = event => {
+  if (!from) return;
+  const [x, y] = place(event);
+  box = [Math.min(x, from[0]), Math.min(y, from[1]), Math.abs(x - from[0]), Math.abs(y - from[1])];
+  byId("box").hidden = false;
+  byId("box").style.cssText = `left:${box[0]}px;top:${box[1]}px;width:${box[2]}px;height:${box[3]}px`;
+  byId("next").disabled = box[2] < 5 || box[3] < 5;
+};
+byId("glass").onpointerup = () => { from = null };
+byId("next").onclick = () => answer(box);
+byId("none").onclick = () => answer(null);
+show();
+</script>
+</html>

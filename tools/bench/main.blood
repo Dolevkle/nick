@@ -1,0 +1,26 @@
+namespace bench
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() < 1 {
+        std.sys.Stdio.write_out("usage: bench settle | film STILL SCALE OUT X,Y,MS ... | screens FOLDER | score PNG | save PNG | audit READ ... | inspect READ X Y | blood | band | study LOG\n")?
+        return 2
+    }
+    provide { nick.mac.Mac, std.mem.Arena } {
+        match args[0] {
+            "settle" => { if !nick.mac.Mac.settle_reader() { return 1 } }
+            "film" => film(args[1..])?
+            "screens" => write_screens(args[1])?
+            "score" => { if !score(args[1])? { return 1 } }
+            "save" => save(args[1])?
+            "audit" => { for path in args[1..] { audit(path)? } }
+            "things" => { for path in args[2..] { things(path, args[1])? } }
+            "inspect" => inspect(args[1..])?
+            "blood" => blood()?
+            "band" => band()?
+            "study" => std.sys.Stdio.write_out(Tally.from_log(std.sys.Fs.read_text(args[1])?)?.text())?
+            _ => {}
+        }
+    }
+    0
+}

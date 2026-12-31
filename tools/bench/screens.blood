@@ -1,0 +1,160 @@
+namespace bench
+
+priv struct Screen {
+    name: str
+    html: str
+    truth: str
+}
+
+priv const LOOKS: [(str, str); 10] = [
+    ("dark", "background:#1e1e2e;color:#cdd6f4;font:13px/20px Menlo"),
+    ("light", "background:#ffffff;color:#24292e;font:14px/21px 'SF Mono',Menlo"),
+    ("small", "background:#0d1117;color:#c9d1d9;font:11px/15px Menlo"),
+    ("held-solar", "background:#fdf6e3;color:#586e75;font:13px/19px Monaco"),
+    ("held-courier", "background:#101418;color:#e6db74;font:15px/22px 'Courier New'"),
+    ("held-tiny", "background:#ffffff;color:#333333;font:10.5px/14px Menlo"),
+    ("cream", "background:#fbf1c7;color:#665c54;font:12px/18px Monaco"),
+    ("typed", "background:#0b0e14;color:#9fd3a6;font:14px/20px 'Courier New'"),
+    ("night", "background:#282a36;color:#f8f8f2;font:16px/26px Menlo"),
+    ("faint", "background:#ffffff;color:#8a8f98;font:13px/20px 'SF Mono',Menlo"),
+]
+
+priv const CODE: [str; 10] = [
+    "def merge(left, right):\n    out = []\n    while left and right:\n        side = left if left[0] <= right[0] else right\n        out.append(side.pop(0))\n    return out + left + right\n\nprint(merge([1, 4], [2, 3]))",
+    "export async function load(url, { retries = 3 } = {}) {\n  for (let i = 0; i < retries; i++) {\n    const res = await fetch(url);\n    if (res.ok) {\n      return res.json();\n    }\n  }\n  throw new Error(`failed: $${url}`);\n}",
+    "fn main() {\n    let xs: Vec<u32> = (1..=9).collect();\n    let total: u32 = xs\n        .iter()\n        .filter(|x| *x % 2 == 0)\n        .map(|x| x * x)\n        .sum();\n    println!(\"{total}\");\n}",
+    "struct Queue<T> {\n    private var items: [T] = []\n\n    mutating func push(_ item: T) {\n        items.append(item)\n    }\n\n    mutating func pop() -> T? {\n        items.isEmpty ? nil : items.removeFirst()\n    }\n}",
+    "#include <stdio.h>\n\nint main(void) {\n    for (int i = 0; i < 10; i++) {\n        if (i % 3 == 0) {\n            printf(\"%d\\n\", i);\n        }\n    }\n    return 0;\n}",
+    "SELECT u.name, COUNT(*) AS n\nFROM orders o\nJOIN users u ON u.id = o.user_id\nWHERE o.total >= 100\n  AND o.state <> 'void'\nGROUP BY u.name\nHAVING COUNT(*) > 2\nORDER BY n DESC;",
+    "class Cart {\n    var lines: [Line] = []\n\n    func total() -> Double {\n        var sum = 0.0\n        for line in lines {\n            if line.count > 0 {\n                sum += line.price * Double(line.count)\n            }\n        }\n        return sum\n    }\n}",
+    "#define SIZE 64\n\nstatic int find(int *all, int key) {\n    int low = 0, high = SIZE - 1;\n    while (low <= high) {\n        int mid = (low + high) / 2;\n        if (all[mid] == key) return mid;\n        if (all[mid] < key) {\n            low = mid + 1;\n        } else {\n            high = mid - 1;\n        }\n    }\n    return -1;\n}",
+    "{\n  \"name\": \"nick\",\n  \"tags\": [\"fast\", \"local\"],\n  \"limits\": {\n    \"drops\": 1900,\n    \"ratio\": 0.75\n  },\n  \"on\": true\n}",
+    "const rows = items\n  .filter((x) => x.price >= 10 && !x.sold)\n  .map((x) => [x.id, x.name, x.price * 1.17]);\n\nif (rows.length === 0) {\n  console.log(\"nothing left\", { at: Date.now() });\n}",
+]
+
+priv fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+priv fn page(body: str) -> str {
+    "<!doctype html><meta charset=utf-8><style>body{margin:0;background:#f3f1ec;font:14px -apple-system;color:#222}main{padding:36px}pre{margin:0;padding:18px 22px;border-radius:9px;display:inline-block}table{border-collapse:collapse;background:#fff}td,th{padding:7px 14px;border:1px solid #ccc;text-align:left}.bare td,.bare th{border:0;border-bottom:1px solid #e4e4e4}.dark{background:#181818;color:#ddd}.dark td,.dark th{border-color:#444}</style><main>$body</main>"
+}
+
+priv const GOODS: [str; 8] = ["Trail shoe", "Wool sock", "Rain shell", "Head lamp", "Rope 9.8 mm", "Tent, 2 people", "Stove \"mini\"", "First aid"]
+
+priv fn table_screen(seed: u64, name: str, style: str, gaps: bool) -> Screen {
+    let rows: Vec<Vec<str>> = [["Item", "Qty", "Price", "Total"]]
+    for i in 0..6u64 {
+        let word = std.rand.splitmix_word(seed, i)
+        let count = 1 + word % 19
+        let cents = 500 + word / 64 % 19000
+        let total = count * cents
+        rows.push([
+            GOODS[(word / 4096 % 8)].clone()
+            if gaps && i % 3 == 1 { "" } else { "$count" }
+            money(cents)
+            money(total)
+        ])
+    }
+    let html = "<table class='$style'>"
+    for r in 0..rows.len() {
+        html.push("<tr>")
+        for cell in rows[r] { html.push(if r == 0 { "<th>${escaped(cell)}</th>" } else { "<td>${escaped(cell)}</td>" }) }
+        html.push("</tr>")
+    }
+    html.push("</table>")
+    Screen { name: "table-$name", html: page(html), truth: nick.Table.from_rows(move rows).to_tsv() }
+}
+
+priv fn money(cents: u64) -> str {
+    let whole = cents / 100
+    let front = if whole >= 1000 { "${whole / 1000},${padded_number(whole % 1000)}" } else { "$whole" }
+    "$front.${cents % 100 / 10}${cents % 10}"
+}
+
+priv fn padded_number(n: u64) -> str { "${n / 100}${n / 10 % 10}${n % 10}" }
+
+priv fn made_up_card(seed: u64) -> str {
+    let digits: Vec<u8> = [4]
+    for i in 0..14u64 { digits.push((std.rand.splitmix_word(seed, i) % 10).to_u8()) }
+    for last in 0..10u8 {
+        digits.push(last)
+        if nick.passes_luhn(digits) { break }
+        digits.truncate(15)
+    }
+    let out = ""
+    for i in 0..16u64 {
+        if i > 0 && i % 4 == 0 { out.push(" ") }
+        out.push("${digits[i]}")
+    }
+    out
+}
+
+priv const NAMES: [str; 8] = ["ada.k", "lin_wu", "r.moss+shop", "tomek99", "jo-ann", "m.ortega", "nils", "zoe.p"]
+priv const HOSTS: [str; 6] = ["example.com", "mail.example.org", "example.co.uk", "shop.example.net", "example.io", "a-b.example.com"]
+
+priv fn secret_screen(seed: u64, name: str, look: str) -> Screen {
+    let body = ""
+    let truth = ""
+    for i in 0..9u64 {
+        let word = std.rand.splitmix_word(seed, 100 + i)
+        let secret = if i % 2 == 0 { "${NAMES[word % 8]}@${HOSTS[word / 64 % 6]}" } else {
+            let card = made_up_card(seed * 31 + i)
+            match i % 6 {
+                1 => card
+                3 => card.replace(" ", "-")
+                _ => card.replace(" ", "")
+            }
+        }
+        truth.push("$secret\n")
+        let before = ["Contact ", "Card on file: ", "Paid with ", "Reply to ", "cc "][word / 512 % 5]
+        body.push("<p>$before$secret${[".", " today", ", thanks", ""][word / 8192 % 4]}</p>")
+    }
+    Screen { name: "secret-$name", html: page("<div style=\"$look;padding:18px 22px;display:inline-block\">$body</div>"), truth }
+}
+
+priv const PAPERS: [str; 4] = ["background:#0f1114;color:#c8ccd4;font:12px/18px Helvetica", "background:#f0f0ee;color:#333;font:13px/20px Georgia", "background:#fafafa;color:#222;font:11px/16px Menlo", "background:#16161c;color:#d0d0d8;font:15px/22px Helvetica"]
+priv const WORDS: [str; 12] = ["notes", "garden", "budget", "travel", "camera", "kitchen", "winter", "answer", "market", "planet", "guitar", "history"]
+
+priv fn busy_screen(seed: u64, name: str) -> Screen {
+    let behind = ""
+    for row in 0..40u64 {
+        for k in 0..3 + std.rand.splitmix_word(seed, row) % 24 {
+            behind.push(WORDS[(std.rand.splitmix_word(seed * 97 + row, k) % 12)])
+            behind.push(" ")
+        }
+        behind.push("<br>")
+    }
+    let look = LOOKS[(seed % 3)].1
+    let code = CODE[(seed * 7 % 10)]
+    let left = 60 + std.rand.splitmix_word(seed, 900) % 300
+    let html = "<!doctype html><meta charset=utf-8><style>body{margin:0;overflow:hidden;white-space:nowrap;${PAPERS[(seed % 4)]}}pre{position:absolute;left:${left}px;top:70px;margin:0;padding:16px;border-radius:8px}</style>$behind<pre style=\"$look\">${escaped(code)}</pre>"
+    Screen { name: "code-$name", html, truth: code.clone() }
+}
+
+priv fn screens() -> Vec<Screen> {
+    let out: Vec<Screen> = []
+    for i in 0..LOOKS.len() {
+        out.push(Screen { name: "code-${LOOKS[i].0}", html: page("<pre style=\"${LOOKS[i].1}\">${escaped(CODE[i])}</pre>"), truth: CODE[i].clone() })
+    }
+    for (name, paper) in [("dark", "#1e1e2e;color:#cdd6f4"), ("pale", "#f6f8fa;color:#1f2328")] {
+        out.push(Screen { name: "code-headed-$name", html: page("<h3 style=\"margin:0 0 10px;font:600 16px -apple-system\">Shared by Dana</h3><pre style=\"margin:0;padding:12px 16px;border-radius:10px;background:$paper;font:14px/22px Menlo\">${escaped(CODE[0])}</pre>"), truth: CODE[0].clone() })
+    }
+    for seed in [41u64, 42, 43, 45] { out.push(busy_screen(seed, "busy-$seed")) }
+    for seed in [61u64, 62, 63, 64] { out.push(busy_screen(seed, "held-busy-$seed")) }
+    out.push(table_screen(11, "lined", "", true))
+    out.push(table_screen(12, "bare", "bare", false))
+    out.push(table_screen(13, "held-dark", "dark", true))
+    out.push(table_screen(14, "held-bare", "bare", true))
+    out.push(secret_screen(21, "light", "background:#fff;font:14px/20px -apple-system"))
+    out.push(secret_screen(22, "dark", "background:#15171c;color:#ddd;font:13px/19px Menlo"))
+    for i in 0..4u64 {
+        out.push(secret_screen(31 + i, "held-$i", ["background:#fff;font:12px/17px Arial", "background:#222;color:#aaa;font:11px/16px Menlo", "background:#fffbe6;font:16px/24px Georgia", "background:#fff;color:#777;font:13px/20px Verdana"][i]))
+    }
+    out
+}
+
+priv fn write_screens(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for s in screens() {
+        std.sys.Fs.write("$folder/${s.name}.html", std.bytes.of_str(s.html))?
+        std.sys.Fs.write("$folder/${s.name}.truth", std.bytes.of_str(s.truth))?
+    }
+}

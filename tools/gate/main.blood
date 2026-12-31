@@ -1,0 +1,54 @@
+namespace gate
+
+priv const STEPS: [(str, str); 3] = [
+    ("check", "types, effects and ownership"),
+    ("lint", "built-in lint rules and the naming lexicon"),
+    ("test", "unit, property and model tests"),
+]
+
+priv const SHELL_STEPS: [(str, str); 2] = [
+    ("tools/build.sh", "native code and the app build"),
+    ("tools/keeps_approval.sh", "one approval lasts for the next build, and a stranger cannot use it"),
+]
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let scan = scan_repo()?
+    for f in scan.findings { std.sys.Stdio.write_out("${f.text()}\n")? }
+    let passed = scan.findings.is_empty()
+    std.sys.Stdio.write_out("${mark(passed)} source rules, ${scan.files} files\n")?
+    for step in SHELL_STEPS { for built in std.sys.run_batch([shell(step.0, "build/check/Nick.app")], 1)? {
+        let ok = built.status == std.sys.Exit.Code { code: 0 }
+        if !ok {
+            passed = false
+            std.sys.Stdio.write_out(built.stdout)?
+        }
+        std.sys.Stdio.write_out("${mark(ok)} ${step.1}, ${built.elapsed_ms} ms\n")?
+    } }
+    let results = std.sys.run_batch([blood(step.0) for step in STEPS], STEPS.len())?
+    for i in 0..results.len() {
+        let ok = results[i].status == std.sys.Exit.Code { code: 0 } && !results[i].stdout.contains(" lint[")
+        if !ok {
+            passed = false
+            std.sys.Stdio.write_out(results[i].stdout)?
+        }
+        std.sys.Stdio.write_out("${mark(ok)} blood ${STEPS[i].0}, ${STEPS[i].1}, ${results[i].elapsed_ms} ms\n")?
+    }
+    if passed { 0 } else { 1 }
+}
+
+priv fn blood(verb: str) -> std.sys.Command {
+    let command = std.sys.command("blood")
+    std.sys.arg(mut command, verb)
+    command.stderr = .MergeStdout
+    command
+}
+
+priv fn shell(path: str, word: str) -> std.sys.Command {
+    let command = std.sys.command("sh")
+    std.sys.arg(mut command, path)
+    std.sys.arg(mut command, word)
+    command.stderr = .MergeStdout
+    command
+}
+
+priv fn mark(ok: bool) -> str { if ok { "ok  " } else { "FAIL" } }

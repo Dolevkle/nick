@@ -1,0 +1,300 @@
+namespace nick
+
+@derive(Copy, Eq, Show)
+pub struct Run {
+    pub from: u64
+    pub to: u64
+}
+
+@derive(Copy)
+priv struct Strip {
+    run: Run
+    area: Area
+    is_alone: bool
+}
+
+priv const STRIP_GAP: i64 = 11
+
+priv const SHORT_FORMS: [str; 29] = [
+    "mr", "mrs", "ms", "dr", "prof", "st", "vs", "e.g", "i.e", "cf", "vol", "fig", "eq", "sec", "ch", "pp", "inc", "ltd", "corp",
+    "jr", "sr", "gen", "gov", "sen", "rep", "approx", "ca", "ref", "al",
+]
+
+priv fn run_area(words: [Placed], run: Run) -> Area {
+    let area = words[run.from].area
+    for w in words[run.from..run.to] { area = area.joined(w.area) }
+    area
+}
+
+pub fn columns_of(b: Block) -> Vec<Block> {
+    if b.layout().is_code { without_numbers(b) } else { split_at_gaps(b) }
+}
+
+priv fn split_at_gaps(b: Block) -> Vec<Block> {
+    let pieces: Vec<Line> = []
+    for line in b.lines { for p in pieces_of(line, STRIP_GAP) { add_piece(mut pieces, p) } }
+    pieces.sort_by { a, b => a.area.middle().y.cmp(b.area.middle().y) }
+    let above: Vec<Option<u64>> = [nearest_above(pieces, i) for i in 0..pieces.len()]
+    for i in 0..pieces.len() { if above[i] is .Some(j) && !shares_edge(pieces[i].area, pieces[j].area) && !(is_only_one(pieces, i, j) && is_only_one(pieces, j, i)) { above[i] = .None } }
+    let group: Vec<u64> = []
+    for i in 0..pieces.len() { group.push(if above[i] is .Some(j) { group[j] } else { i }) }
+    let out: Vec<Block> = []
+    for id in 0..pieces.len() {
+        let picked = [pieces[i].clone() for i in 0..pieces.len() if group[i] == id]
+        if picked.is_empty() { continue }
+        let area = picked[0].area
+        for p in picked { area = area.joined(p.area) }
+        out.push(Block { lines: picked, area })
+    }
+    out
+}
+
+priv fn without_numbers(b: Block) -> Vec<Block> {
+    let rows = rows_of(b)
+    let agree: u64 = 0
+    let first: Option<i64> = .None
+    for i in 0..rows.len() {
+        let .Some(n) = number_of(rows[i]) else { continue }
+        if first.is_none() { first = .Some(n - i.to_i64()) }
+        if first == .Some(n - i.to_i64()) { agree += 1 }
+    }
+    if rows.len() < 3 || agree * 10 < rows.len() * 7 { return [b.clone()] }
+    let edge: i64 = 0
+    for row in rows { if number_of(row) is .Some(_) { edge = std.num.max(edge, row.words[0].area.right()) } }
+    let parts: Vec<Block> = [gathered(rows, std.i64.MIN, edge), gathered(rows, edge, std.i64.MAX)]
+    [part.clone() for part in parts if !part.lines.is_empty()]
+}
+
+priv fn number_of(row: Line) -> Option<i64> {
+    let n: Option<i64> = try std.num.parse_i64(row.words[0].text)
+    if n is .Some(value) && value < 0 { return .None }
+    n
+}
+
+priv fn gathered(rows: [Line], from: i64, to: i64) -> Block {
+    let lines: Vec<Line> = []
+    for row in rows {
+        let words = [w.clone() for w in row.words if w.area.middle().x >= from && w.area.middle().x < to]
+        if !words.is_empty() { lines.push(Line { room: row.room, ..Line.from_words(move words) }) }
+    }
+    let area = Area { x: 0, y: 0, w: 0, h: 0 }
+    for line in lines { area = area.joined(line.area) }
+    Block { lines, area }
+}
+
+priv fn line_text(line: Line) -> str { std.text.join([w.text.clone() for w in line.words], " ") }
+
+priv fn add_piece(mut pieces: Vec<Line>, piece: Line) {
+    let a = piece.area
+    for p in mut pieces {
+        if !same_row(p.area, a) || is_far(p.area, line_text(p), a, line_text(piece), STRIP_GAP) { continue }
+        for w in piece.words { p.words.push(w.clone()) }
+        p.area = p.area.joined(a)
+        return
+    }
+    pieces.push(piece.clone())
+}
+
+priv fn shares_edge(a: Area, b: Area) -> bool { (a.x - b.x).abs() * 2 < std.num.min(a.h, b.h) }
+
+priv fn is_only_one(pieces: [Line], i: u64, over: u64) -> bool {
+    let a = pieces[over].area
+    for k in 0..pieces.len() {
+        let b = pieces[k].area
+        if k != i && k != over && same_row(b, pieces[i].area) && overlap(a.x, a.right(), b.x, b.right()) > 0 { return false }
+    }
+    true
+}
+
+priv fn nearest_above(pieces: [Line], i: u64) -> Option<u64> {
+    let a = pieces[i].area
+    let best: Option<u64> = .None
+    for j in 0..i {
+        let b = pieces[j].area
+        if same_row(a, b) || a.middle().y < b.middle().y || (a.middle().y - b.middle().y) * 10 > std.num.max(a.h, b.h) * 32 { continue }
+        if overlap(a.x, a.right(), b.x, b.right()) <= 0 { continue }
+        if best is .Some(k) && pieces[k].area.middle().y >= b.middle().y && !(same_row(pieces[k].area, b) && (b.x - a.x).abs() < (pieces[k].area.x - a.x).abs()) { continue }
+        best = .Some(j)
+    }
+    best
+}
+
+pub fn Layout.strips(l: Layout) -> Vec<Run> { [s.run for s in strips_of(l)] }
+
+priv fn word_text(l: Layout, i: u64) -> str { l.text[l.words[i].from..l.words[i].to].clone() }
+
+priv fn strips_of(l: Layout) -> Vec<Strip> {
+    let out: Vec<Strip> = []
+    let from: u64 = 0
+    for i in 0..l.words.len() {
+        let is_last = i + 1 == l.words.len()
+        let is_row_end = is_last || l.words[i + 1].row != l.words[i].row
+        let is_gap = !is_row_end && !l.is_code && is_far(l.words[i].area, word_text(l, i), l.words[i + 1].area, word_text(l, i + 1), STRIP_GAP)
+        if !is_row_end && !is_gap { continue }
+        let is_alone = is_row_end && (from == 0 || l.words[from - 1].row != l.words[i].row)
+        let run = Run { from, to: i + 1 }
+        out.push(Strip { run, area: run_area(l.words, run), is_alone })
+        from = i + 1
+    }
+    out
+}
+
+pub fn Layout.paragraphs(l: Layout) -> Vec<Run> {
+    if l.words.is_empty() { return [] }
+    if l.is_code { return [Run { from: 0, to: l.words.len() }] }
+    let strips = strips_of(l)
+    let out: Vec<Run> = []
+    let from: u64 = 0
+    for i in 0..strips.len() {
+        if i + 1 < strips.len() && is_same_column(strips[i], strips[i + 1]) { continue }
+        for run in split_by_wrap(l, strips[from..i + 1]) { out.push(run) }
+        from = i + 1
+    }
+    out
+}
+
+priv fn is_same_column(a: Strip, b: Strip) -> bool {
+    if !a.is_alone || !b.is_alone { return false }
+    let tall = std.num.max(a.area.h, b.area.h)
+    let step = b.area.middle().y - a.area.middle().y
+    std.num.min(a.area.h, b.area.h) * 2 >= tall && step * 10 <= tall * 21
+}
+
+priv fn split_by_wrap(l: Layout, strips: [Strip]) -> Vec<Run> {
+    let wide: i64 = 0
+    for s in strips { wide = std.num.max(wide, s.area.w) }
+    let breaks: u64 = 0
+    for i in 1..strips.len() { if had_room(l, strips[i - 1], strips[i], edge_near(l, strips, i - 1, wide)) { breaks += 1 } }
+    let is_list = strips.len() > 3 && breaks * 2 >= strips.len() - 1
+    let out: Vec<Run> = []
+    let from = strips[0].run.from
+    let usual: i64 = 0
+    for i in 1..strips.len() {
+        let step = strips[i].area.middle().y - strips[i - 1].area.middle().y
+        if (usual == 0 || step * 10 <= usual * 13) && runs_on(l, strips[i - 1], strips[i], edge_near(l, strips, i - 1, wide), is_list) {
+            usual = if usual == 0 { step } else { std.num.min(usual, step) }
+            continue
+        }
+        out.push(Run { from, to: strips[i].run.from })
+        from = strips[i].run.from
+        usual = 0
+    }
+    out.push(Run { from, to: strips[strips.len() - 1].run.to })
+    out
+}
+
+priv const FULL_ROW: i64 = 6
+
+priv const ROWS_NEAR: u64 = 3
+
+priv fn edge_near(l: Layout, strips: [Strip], at: u64, wide: i64) -> i64 {
+    let above = shared_edge(l, strips[std.num.max(at + 1, ROWS_NEAR) - ROWS_NEAR..at + 1])
+    above ?? shared_edge(l, strips[at..std.num.min(at + ROWS_NEAR, strips.len())]) ?? wide
+}
+
+priv fn shared_edge(l: Layout, near: [Strip]) -> Option<i64> {
+    let most: i64 = 0
+    for s in near { if weight_of(l, s.run) >= FULL_ROW { most = std.num.max(most, s.area.w) } }
+    let agree: u64 = 0
+    for s in near { if weight_of(l, s.run) >= FULL_ROW && s.area.w * 100 >= most * 85 { agree += 1 } }
+    if agree > 1 { .Some(most) } else { .None }
+}
+
+priv fn had_room(l: Layout, a: Strip, b: Strip, wide: i64) -> bool {
+    (a.area.w + l.words[b.run.from].area.w + b.area.h / 3) * 100 < wide * 96
+}
+
+priv fn runs_on(l: Layout, a: Strip, b: Strip, wide: i64, is_list: bool) -> bool {
+    let next = l.words[b.run.from]
+    let word = l.text[next.from..next.to]
+    if is_bullet(word) { return false }
+    let tall = std.num.max(std.num.max(a.area.h, b.area.h), 1)
+    let step = b.area.middle().y - a.area.middle().y
+    let last = l.words[a.run.to - 1]
+    let evidence = std.num.min(weight_of(l, a.run), FULL_ROW) * 90 + (if starts_low(word) { 150i64 } else { 0 }) + (if is_link(l.text[last.from..last.to]) { 300i64 } else { 0 }) - (if is_list { 250i64 } else { 0 }) - (if had_room(l, a, b, wide) { 215i64 } else { 0 })
+    evidence > BALANCE + step * 275 / tall
+}
+
+priv const BALANCE: i64 = -60
+
+priv const LINKS: [str; 46] = [
+    "a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "is", "of", "on", "or", "that", "the", "to", "with", "your", "our", "&",
+    "de", "la", "le", "les", "des", "du", "et", "en", "und", "der", "die", "das", "für", "von", "mit", "e", "o", "do", "da", "os", "del", "y", "el", "los", "con",
+]
+
+priv fn is_link(word: str) -> bool {
+    if word.ends_with(",") || word.ends_with("-") { return true }
+    for link in LINKS { if std.text.eq_ignore_ascii_case(link, word) { return true } }
+    false
+}
+
+priv fn weight_of(l: Layout, run: Run) -> i64 {
+    let dense: i64 = 0
+    for w in l.words[run.from..run.to] { for c in l.text[w.from..w.to].chars() { if is_dense(c) { dense += 1 } } }
+    (run.to - run.from).to_i64() + dense / 2
+}
+
+priv fn is_bullet(word: str) -> bool {
+    for mark in ["•", "◦", "▪", "‣", "·", "-", "–", "—", "*", "○", "●"] { if word == mark { return true } }
+    for mark in ["•", "◦", "▪", "‣", "・", "●", "■", "◆", "▶", "※"] { if word.starts_with(mark) { return true } }
+    let bytes = std.bytes.of_str(word)
+    let last = bytes.len()
+    if last < 2 || last > 3 || !(bytes[last - 1] == '.' || bytes[last - 1] == ')') { return false }
+    for b in bytes[..last - 1] { if b < '0' || b > '9' { return false } }
+    true
+}
+
+pub fn Layout.sentences(l: Layout, inside: Run) -> Vec<Run> {
+    if l.is_code { return [inside] }
+    let out: Vec<Run> = []
+    let from = inside.from
+    for i in inside.from + 1..inside.to {
+        let before = l.words[i - 1]
+        let after = l.words[i]
+        if !is_stop(l.text[before.from..before.to]) || !is_opening(l.text[after.from..after.to]) || is_numbered(l.text[before.from..before.to], l.text[after.from..after.to]) { continue }
+        out.push(Run { from, to: i })
+        from = i
+    }
+    out.push(Run { from, to: inside.to })
+    out
+}
+
+priv fn is_numbered(word: str, next: str) -> bool {
+    std.text.eq_ignore_ascii_case(word, "no.") && !next.is_empty() && is_digit(std.bytes.of_str(next)[0])
+}
+
+priv fn is_stop(word: str) -> bool {
+    let chars = [c for c in word.chars()]
+    let to = chars.len()
+    while to > 0 && is_closer(chars[to - 1]) { to -= 1 }
+    if to == 0 { return false }
+    let mark = chars[to - 1]
+    for c in "!?…。！？؟।".chars() { if mark == c { return true } }
+    if mark != '.' { return false }
+    let stem = ""
+    for c in chars[..to - 1] { if is_word(c) || c == '.' { std.text.push_char(mut stem, c) } }
+    if stem.len() == 1 && std.bytes.of_str(stem)[0] >= 'A' && std.bytes.of_str(stem)[0] <= 'Z' { return false }
+    for short in SHORT_FORMS { if std.text.eq_ignore_ascii_case(short, stem) { return false } }
+    true
+}
+
+priv fn is_closer(c: std.text.Char) -> bool { c == '"' || c == '\'' || c == ')' || c == ']' || c == '”' || c == '’' || c == '»' || c == '¶' }
+
+priv fn is_opening(word: str) -> bool {
+    for c in word.chars() {
+        if c >= 'a' && c <= 'z' { return c == 'i' }
+        if is_word(c) { return true }
+    }
+    true
+}
+
+pub fn Layout.gap_before(l: Layout, i: u64, is_new: bool) -> str {
+    let from = if i == 0 { 0u64 } else { l.words[i - 1].to }
+    let gap = l.text[from..l.words[i].from]
+    if l.is_code || i == 0 || is_new || l.words[i - 1].row == l.words[i].row { return gap.clone() }
+    let last = [c for c in l.text[l.words[i - 1].from..from].chars()]
+    let next = [c for c in l.text[l.words[i].from..l.words[i].to].chars()]
+    if !last.is_empty() && !next.is_empty() && is_dense(last[last.len() - 1]) && is_dense(next[0]) { "" } else { " " }
+}
+
+priv fn is_dense(c: std.text.Char) -> bool { c >= '\u{2E80}' && c < '\u{AC00}' || c >= '\u{FF00}' && c < '\u{FFF0}' }

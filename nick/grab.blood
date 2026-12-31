@@ -1,0 +1,224 @@
+namespace nick
+
+@derive(Copy, Eq, Show)
+pub enum Flavor { Text, Tsv, Html, Png }
+
+pub struct Flavored {
+    pub flavor: Flavor
+    pub bytes: Vec<u8>
+}
+
+pub struct Grab {
+    priv flavors: Vec<Flavored>
+    priv hidden: u64
+}
+
+pub fn Grab.flavors(g: Grab) -> [Flavored] { g.flavors.view_of() }
+
+pub fn Grab.copied(g: Grab) -> Vec<Flavored> {
+    let words = [f.clone() for f in g.flavors if f.flavor != .Png]
+    if words.is_empty() { g.flavors.clone() } else { words }
+}
+
+pub fn Grab.hidden(g: Grab) -> u64 { g.hidden }
+
+priv fn Secrets.touches(s: Secrets, a: Area) -> bool {
+    s.count_in(a) > 0
+}
+
+priv fn Secrets.is_in_field(s: Secrets, a: Area) -> bool {
+    for f in s.fields() { if !f.clipped(a).is_empty() { return true } }
+    false
+}
+
+priv fn Secrets.count_in(s: Secrets, a: Area) -> u64 {
+    let apart: Vec<Area> = []
+    for area in s.areas() {
+        if area.clipped(a).is_empty() { continue }
+        let is_known = false
+        for k in apart { if k.clipped(area).size() * 2 > std.num.min(k.size(), area.size()) { is_known = true } }
+        if !is_known { apart.push(area) }
+    }
+    apart.len()
+}
+
+pub fn Grab.from_block(page: Page, index: u64, part: Slice) -> Option<Grab> {
+    let layout = page.block(index)?.layout()
+    let secrets = page.secrets()
+    let run = Run { from: 0, to: layout.words.len() }
+    if part is .Words { from, to } { run = Run { from: std.num.min(from.to_u64(), run.to), to: std.num.min(to.to_u64(), run.to) } }
+    if run.from >= run.to { return .None }
+    let is_new = [false for _ in layout.words]
+    for r in layout.paragraphs() { is_new[r.from] = true }
+    let text = ""
+    let hidden: u64 = 0
+    let after_hidden = false
+    for i in run.from..run.to {
+        let w = layout.words[i]
+        let is_hidden = secrets.touches(w.area)
+        if (i > run.from || part == .Whole) && !(is_hidden && after_hidden) { text.push(layout.gap_before(i, is_new[i])) }
+        if is_hidden && !after_hidden {
+            text.push(HIDDEN)
+            hidden += 1
+        }
+        if !is_hidden { text.push(layout.text[w.from..w.to]) }
+        after_hidden = is_hidden
+    }
+    hidden += find_secrets(text).len()
+    .Some(Grab { flavors: [Flavored { flavor: .Text, bytes: std.bytes.of_str(hide_secrets(text)) }], hidden })
+}
+
+pub fn Grab.from_table(page: Page, index: u64, part: Slice) -> Option<Grab> {
+    let cells = page.cells(index)?
+    let secrets = page.secrets()
+    let hidden: u64 = 0
+    let safe: Vec<Cell> = []
+    for i in 0..cells.len() {
+        let c = cells[i].clone()
+        let is_wanted = match part {
+            .Row { row } => c.row == row.to_u64()
+            .Cell { index: wanted } => i == wanted.to_u64()
+            .Whole | .Words { .. } => true
+        }
+        if !is_wanted { continue }
+        let found = find_secrets(c.text).len()
+        let known = secrets.count_in(c.area)
+        let text = if known > found || secrets.is_in_field(c.area) { HIDDEN.clone() } else { hide_secrets(c.text) }
+        hidden += std.num.max(found, known)
+        if part is .Cell { .. } { return .Some(Grab { flavors: [Flavored { flavor: .Text, bytes: std.bytes.of_str(text) }], hidden }) }
+        let is_row = part is .Row { .. }
+        safe.push(Cell { text, row: if is_row { 0 } else { c.row }, column: c.column, row_span: if is_row { 1 } else { c.row_span }, column_span: c.column_span, area: c.area })
+    }
+    if safe.is_empty() { return .None }
+    let table = Table.from_cells(safe)
+    let tsv = table.to_tsv()
+    .Some(Grab {
+        flavors: [
+            Flavored { flavor: .Tsv, bytes: std.bytes.of_str(tsv) }
+            Flavored { flavor: .Html, bytes: std.bytes.of_str(table.to_html()) }
+            Flavored { flavor: .Text, bytes: std.bytes.of_str(tsv) }
+        ]
+        hidden
+    })
+}
+
+pub struct Cutout {
+    pub frame: FrameId
+    pub at: Pixel
+    pub picture: Picture
+}
+
+pub fn Grab.from_cutout(move cutout: Cutout, page: Page) -> Option<Grab> {
+    if cutout.frame != page.frame() { return .None }
+    let Cutout { at, picture: cut, .. } = move cutout
+    let hidden: u64 = 0
+    for a in page.secrets().areas() {
+        let inside = Area { x: a.x - at.x, y: a.y - at.y, w: a.w, h: a.h }
+        if inside.clipped(cut.bounds()).is_empty() { continue }
+        cut.conceal(inside)
+        hidden += 1
+    }
+    cut.clear_transparent()
+    let Picture { width, height, rgba } = move cut
+    let .Ok(png) = try image.png_encode(image.Image { w: width.to_u32(), h: height.to_u32(), pixels: rgba }) else { return .None }
+    .Some(Grab { flavors: [Flavored { flavor: .Png, bytes: png }], hidden })
+}
+
+priv struct Said {
+    area: Area
+    text: str
+}
+
+priv fn Page.said_in(p: Page, area: Area) -> Vec<Said> {
+    let out: Vec<Said> = []
+    for i in 0..p.blocks.len() {
+        if p.blocks[i].area.clipped(area).is_empty() { continue }
+        let layout = p.blocks[i].layout()
+        for run in layout.paragraphs() {
+            let from = run.from
+            while from < run.to {
+                let to = from
+                while to < run.to && area.contains(layout.words[to].area.middle()) { to += 1 }
+                if Grab.from_block(p, i, .Words { from: from.to_u32(), to: to.to_u32() }) is .Some(g) { out.push(Said { area: run_area(layout.words, Run { from, to }), text: g.words() }) }
+                from = to + 1
+            }
+        }
+    }
+    for i in 0..p.tables.len() {
+        for row in rows_inside(p.tables[i], area) {
+            let text = ""
+            for k in row {
+                if !text.is_empty() { text.push("\t") }
+                if Grab.from_table(p, i, .Cell { index: k }) is .Some(g) { text.push(g.words()) }
+            }
+            out.push(Said { area: table_area([p.tables[i][k.to_u64()].clone() for k in row]), text })
+        }
+    }
+    out.sort_by { a, b => reading_order(a.area, b.area) }
+    out
+}
+
+priv fn in_rows(said: [Said]) -> str {
+    let rows: Vec<Vec<Said>> = []
+    for s in said {
+        if rows.is_empty() || !is_beside(rows[rows.len() - 1][0].area, s.area) { rows.push([]) }
+        rows[rows.len() - 1].push(s.clone())
+    }
+    let lines: Vec<str> = []
+    for held in rows {
+        let row = held.clone()
+        let is_backward = reads_leftward(std.text.join([s.text.clone() for s in row], " "))
+        row.sort_by { a, b => if is_backward { b.area.x.cmp(a.area.x) } else { a.area.x.cmp(b.area.x) } }
+        lines.push(std.text.join([s.text.clone() for s in row], " "))
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn reads_leftward(text: str) -> bool {
+    for c in text.chars() {
+        if c >= '\u{590}' && c <= '\u{8ff}' { return true }
+        if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' { return false }
+    }
+    false
+}
+
+priv fn is_beside(a: Area, b: Area) -> bool {
+    let shared = overlap(a.y, a.bottom(), b.y, b.bottom())
+    shared * 2 > std.num.min(a.h, b.h) && std.num.max(a.h, b.h) * 2 < std.num.min(a.h, b.h) * 3
+}
+
+priv fn rows_inside(cells: [Cell], area: Area) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    let row: Option<u64> = .None
+    for i in 0..cells.len() {
+        if cells[i].text.is_empty() || !area.contains(cells[i].area.middle()) { continue }
+        if row != .Some(cells[i].row) { out.push([]) }
+        row = .Some(cells[i].row)
+        out[out.len() - 1].push(i.to_u32())
+    }
+    out
+}
+
+priv fn Grab.words(g: Grab) -> str {
+    for f in g.flavors { if f.flavor == .Text { return std.text.from_utf8_lossy(f.bytes) } }
+    ""
+}
+
+pub fn Grab.from_thing(move cutout: Cutout, page: Page, area: Area) -> Option<Grab> {
+    let Grab { flavors, hidden } = Grab.from_cutout(move cutout, page)?
+    let text = in_rows(page.said_in(area))
+    if !text.is_empty() { flavors.push(Flavored { flavor: .Text, bytes: std.bytes.of_str(hide_secrets(text)) }) }
+    .Some(Grab { flavors, hidden: hidden + find_secrets(text).len() })
+}
+
+priv fn Picture.clear_transparent(mut p: Picture) {
+    let at: u64 = 0
+    while at < p.rgba.len() {
+        if p.rgba[at + 3] == 0 {
+            p.rgba[at] = 0
+            p.rgba[at + 1] = 0
+            p.rgba[at + 2] = 0
+        }
+        at += 4
+    }
+}

@@ -1,0 +1,48 @@
+namespace gate
+
+priv const SKIPPED: [str; 7] = [".git/", ".blood/", ".claude/", "build/", "nick/mac/vendor/", ".audit/", "prototypes/"]
+
+priv const EXPECTED: [str; 3] = ["AGENTS.md", "workspace.blood", "tools/gate/repo.blood"]
+
+pub const PINS: [str; 2] = [".claude/skills/blood/.version", ".github/workflows/check.yml"]
+
+pub struct Scan {
+    pub files: u64
+    pub findings: Vec<Finding>
+}
+
+pub fn scan_repo() -> Scan needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let found: Vec<Finding> = []
+    let seen: Vec<str> = []
+    for entry in std.fs_ops.walk_dir(".")? {
+        let path = if entry.path.starts_with("./") { entry.path[2..].clone() } else { entry.path.clone() }
+        if entry.is_dir || is_skipped(path) { continue }
+        seen.push(path.clone())
+        for f in scan_text(path, std.sys.Fs.read_text(path)?) { found.push(f.clone()) }
+    }
+    for f in scan_guide("AGENTS.md", std.sys.Fs.read_text("AGENTS.md")?, { p => seen.contains(p) }) { found.push(f.clone()) }
+    for path in EXPECTED {
+        if !seen.contains(path) { found.push(Finding { rule: .MissingFile, path: path.clone(), line: 0, fix: "run from the repo root" }) }
+    }
+    let pin = pinned_version(std.sys.Fs.read_text("workspace.blood")?)
+    for path in PINS {
+        for f in scan_pin(path, std.sys.Fs.read_text(path)?, pin) { found.push(f.clone()) }
+    }
+    Scan { files: seen.len(), findings: found }
+}
+
+priv fn is_skipped(path: str) -> bool {
+    for folder in SKIPPED { if path.starts_with(folder) { return true } }
+    path.ends_with(".DS_Store")
+}
+
+pub fn pinned_version(manifest: str) -> str {
+    let parts = manifest.split("toolchain: \"")
+    if parts.len() < 2 { return "" }
+    parts[1].split("\"")[0].clone()
+}
+
+pub fn scan_pin(path: str, text: str, pin: str) -> Vec<Finding> {
+    if !pin.is_empty() && text.contains(pin) { return [] }
+    [Finding { rule: .VersionDrift, path: path.clone(), line: 0, fix: "must name Blood $pin, the version in workspace.blood" }]
+}

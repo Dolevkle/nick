@@ -1,0 +1,26 @@
+#!/bin/sh
+set -e
+cd "$(dirname "$0")/.."
+PATH="$HOME/.blood/bin:$PATH"
+out=build/live
+mkdir -p "$out"
+app=$(mktemp -d)/Nick.app
+tools/build.sh "$app" >/dev/null 2>&1
+for tool in idle target drive paste; do clang -fobjc-arc "tools/live/$tool.m" -framework Cocoa -framework QuartzCore -o "$out/$tool"; done
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --user-data-dir="$(mktemp -d)" --force-device-scale-factor=2 \
+  --window-size=1150,640 --hide-scrollbars --screenshot="$out/page.png" "file://$PWD/tools/live/page.html" >/dev/null 2>&1
+rm -f "$out/timing.log"
+NICK_TRACE=1 NICK_PASTEBOARD=nick-live "$app/Contents/MacOS/nick" 2>"$out/first.log" & nick=$!
+trap 'kill $nick 2>/dev/null' EXIT
+for _ in $(seq 240); do grep -q 'alphabets ready' "$out/first.log" && break; sleep 1; done
+kill $nick
+"$out/idle" 30 "${1:-600}"
+others=$(pgrep -f 'Nick.app/Contents/MacOS/nick' || true)
+trap '"$out/drive" release; kill $target $nick 2>/dev/null; [ -z "$others" ] || kill -CONT $others' EXIT
+[ -z "$others" ] || kill -STOP $others
+"$out/target" "$out/page.png" >"$out/target.log" & target=$!
+NICK_TRACE=1 NICK_LOG="$PWD/$out/timing.log" NICK_PASTEBOARD=nick-live "$app/Contents/MacOS/nick" 2>"$out/nick.log" & nick=$!
+for _ in $(seq 30); do grep -q '^ready' "$out/nick.log" && break; sleep 1; done
+"$out/drive" $nick
+"$out/paste" nick-live >"$out/pasted.txt"
+/usr/bin/python3 tools/live/judge.py "$out"

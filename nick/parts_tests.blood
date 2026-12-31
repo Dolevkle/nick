@@ -1,0 +1,192 @@
+namespace nick
+
+priv fn row(x: i64, y: i64, text: str) -> Line {
+    let words: Vec<Word> = []
+    let at = x
+    for part in text.split(" ") {
+        let wide: i64 = 0
+        for c in part.chars() { wide += if c == 'i' || c == 'l' || c == 't' || c == 'r' || c == '.' { 4 } else if c == 'a' || c == 'e' || c == 's' { 9 } else if c == 'm' || c == 'w' { 18 } else { 13 } }
+        words.push(Word { text: part.clone(), area: Area { x: at, y, w: wide, h: 20 } })
+        at += wide + 4
+    }
+    Line.from_words(move words)
+}
+
+priv fn said(l: Layout, r: Run) -> str {
+    let out = ""
+    for i in r.from..r.to {
+        if i > r.from { out.push(l.gap_before(i, false)) }
+        out.push(l.text[l.words[i].from..l.words[i].to])
+    }
+    out
+}
+
+priv fn paragraphs_in(lines: [Line]) -> str {
+    let out: Vec<str> = []
+    for b in stitched(blocks_of(lines)) {
+        for c in columns_of(b) {
+            let l = c.layout()
+            for p in l.paragraphs() { out.push(said(l, p)) }
+        }
+    }
+    std.text.join(out, " / ")
+}
+
+priv fn sentences_in(lines: [Line]) -> str {
+    let l = blocks_of(lines)[0].layout()
+    let out: Vec<str> = []
+    for p in l.paragraphs() { for s in l.sentences(p) { out.push(said(l, s)) } }
+    std.text.join(out, " / ")
+}
+
+test "two columns side by side never share a paragraph" {
+    assert paragraphs_in([row(0, 0, "Automate tasks using"), row(290, 4, "New ideas for"), row(0, 26, "the robot"), row(290, 30, "your whole team")]) == "Automate tasks using the robot / New ideas for your whole team"
+}
+
+test "a wrapped title is one paragraph and a menu is one per entry" {
+    assert paragraphs_in([row(0, 0, "Investing in people through"), row(0, 26, "health and education")]) == "Investing in people through health and education"
+    assert paragraphs_in([row(0, 0, "Storage"), row(0, 34, "Configuration"), row(0, 68, "Security")]) == "Storage / Configuration / Security"
+}
+
+test "a wider step between rows starts a new paragraph" {
+    let long = "many words that fill the whole row of this page"
+    assert paragraphs_in([row(0, 0, long), row(0, 26, long), row(0, 62, long), row(0, 88, long)]) == "$long $long / $long $long"
+}
+
+test "menu entries in one row are apart" {
+    assert paragraphs_in([row(0, 0, "Products"), row(140, 0, "Pricing"), row(260, 0, "Blog")]) == "Products / Pricing / Blog"
+}
+
+test "a sentence ends at its mark, not at a short form, a name or a number" {
+    assert sentences_in([row(0, 0, "Dr. Ada wrote version 2.1 for J. Smith and others."), row(0, 26, "It works well! Does it? Yes, e.g. here.")]) == "Dr. Ada wrote version 2.1 for J. Smith and others. / It works well! / Does it? / Yes, e.g. here."
+}
+
+test "a sentence that opens with a small i still opens" {
+    assert sentences_in([row(0, 0, "This is the first of them all. if you can read it, good.")]) == "This is the first of them all. / if you can read it, good."
+}
+
+test "a right to left row reads from the right and keeps its numbers in order" {
+    let line = row(0, 0, "2026 March مرحبا كلها الجملة هذه")
+    assert Block { area: line.area, lines: [line] }.layout().text == "هذه الجملة كلها مرحبا 2026 March"
+}
+
+test "wrapped rows paste with a space, Chinese rows without one" {
+    let line = row(0, 0, "靴は基本的に靴底を備えており")
+    let next = row(0, 26, "靴下のような構造のものは")
+    let l = blocks_of([line, next])[0].layout()
+    assert l.gap_before(1, false) == ""
+}
+
+priv fn code_row(y: i64, x: i64, text: str) -> Line {
+    let at = x
+    let words: Vec<Word> = []
+    for part in text.split(" ") {
+        words.push(Word { text: part.clone(), area: Area { x: at, y, w: char_count(part) * 10, h: 20 } })
+        at += char_count(part) * 10 + 10
+    }
+    Line.from_words(move words)
+}
+
+test "line numbers beside code stay out of the code" {
+    let rows = ["function greet() {", "  return hello()", "}", "greet(world)"]
+    let lines: Vec<Line> = []
+    for i in 0..rows.len() {
+        let numbered = code_row(i.to_i64() * 26, 60, rows[i].trim())
+        let words: Vec<Word> = [Word { text: "${i + 9}", area: Area { x: 10, y: i.to_i64() * 26, w: 20, h: 20 } }]
+        for w in numbered.words { words.push(w.clone()) }
+        lines.push(Line.from_words(move words))
+    }
+    let area = lines[0].area
+    for line in lines { area = area.joined(line.area) }
+    let parts = columns_of(Block { lines, area })
+    assert parts.len() == 2
+    assert parts[1].layout().text == "function greet() {\nreturn hello()\n}\ngreet(world)"
+}
+
+test "code whose rows start with other numbers keeps them" {
+    let lines: Vec<Line> = [code_row(0, 0, "10 PRINT(HELLO)"), code_row(26, 0, "20 PRINT(AGAIN)"), code_row(52, 0, "30 GOTO(FIRST)")]
+    let area = lines[0].area.joined(lines[2].area)
+    assert columns_of(Block { lines, area }).len() == 1
+}
+
+test "a menu in a code font is a menu" {
+    assert paragraphs_in([code_row(0, 0, "SECURITY"), code_row(0, 110, "POLITICS"), code_row(0, 220, "BUSINESS"), code_row(0, 330, "SCIENCE")]) == "SECURITY / POLITICS / BUSINESS / SCIENCE"
+}
+
+test "a passage that starts above a picture and runs on beside it is whole" {
+    let narrow = "the words of this row stop at the picture"
+    let wide = "the words of this row go all the way across the page below the picture"
+    let lines = [row(0, 0, wide), row(0, 60, narrow), row(0, 86, narrow), row(0, 112, narrow), row(0, 138, "and end here."), row(0, 190, wide), row(0, 216, wide)]
+    for i in 2..4u64 { lines[i].room = Room { to: lines[i].area.right() + 6, ..ANYWHERE } }
+    assert paragraphs_in(lines) == "$wide / $narrow $narrow $narrow and end here. / $wide $wide"
+}
+
+test "the first row of a passage stays with it when a box begins beside the second" {
+    let long = "a very wide row of tools that reaches far over the box on the right of the page"
+    let part = "the words of this row stop at the box"
+    let lines = [row(0, 0, long), row(0, 30, part), row(0, 56, part), row(0, 82, part)]
+    for i in 2..4u64 { lines[i].room = Room { to: lines[i].area.right() + 6, ..ANYWHERE } }
+    assert paragraphs_in(lines) == "$long $part $part $part"
+}
+
+test "a window's last row never joins the text that shows below the window" {
+    let lines = [row(290, 0, "return early"), row(290, 26, "}"), row(0, 60, "kitchen winter winter garden market history")]
+    for i in 0..1u64 { lines[i].room = Room { from: 258, to: 854, ..ANYWHERE } }
+    assert stitched(blocks_of(lines)).len() == 2
+}
+
+priv fn uneven(count: i64) -> Block {
+    let words = [Word { text: "\"limits\":", area: Area { x: (i % 4) * 240, y: i / 4 * 40, w: if i % 2 == 0 { 193 } else { 207 }, h: 30 } } for i in 0..count]
+    let lines = [Line.from_words([w.clone()]) for w in words]
+    blocks_of(lines)[0].clone()
+}
+
+test "quotes make letters look a little uneven, which many words may be and few may not" {
+    assert uneven(12).layout().is_code
+    assert !uneven(8).layout().is_code
+}
+
+test "a sentence may end in no, and No. before a number does not end one" {
+    assert sentences_in([row(0, 0, "The answer is no. Then we left.")]) == "The answer is no. / Then we left."
+    assert sentences_in([row(0, 0, "Read No. 5 before the others.")]) == "Read No. 5 before the others."
+}
+
+test "a row under a window with the same left edge stays out of the window" {
+    let lines = [row(0, 0, "return early from here"), row(0, 30, "Winter garden market history")]
+    lines[0].room = Room { bottom: 24, ..ANYWHERE }
+    assert stitched(blocks_of(lines)).len() == 2
+}
+
+test "a short row that ends in a linking word goes on in the next" {
+    let wide = "Winter garden market history of old river towns"
+    assert paragraphs_in([row(0, 0, "Learn more about the"), row(0, 26, wide)]) == "Learn more about the $wide"
+    assert paragraphs_in([row(0, 0, "Learn more about gardens"), row(0, 26, wide)]) == "Learn more about gardens / $wide"
+}
+
+test "a row with room left for the next word ends its paragraph" {
+    let wide = "Many words that fill the whole row of this page from side to side"
+    let short = "and it ends with these words"
+    assert paragraphs_in([row(0, 0, wide), row(0, 30, short), row(0, 60, wide)]) == "$wide $short / $wide"
+}
+
+test "a list of long and short entries is one paragraph per entry" {
+    let wide = "Many words that fill the whole row of this page from side to side"
+    let short = "Six short words stand right here"
+    assert paragraphs_in([row(0, 0, wide), row(0, 30, short), row(0, 60, wide), row(0, 90, short), row(0, 120, wide)]) == "$wide / $short / $wide / $short / $wide"
+}
+
+test "a title set in the middle is one paragraph" {
+    assert paragraphs_in([row(0, 0, "Investing in people through health"), row(90, 26, "every single day")]) == "Investing in people through health every single day"
+}
+
+test "a bullet stays with the text it stands before" {
+    let words: Vec<Word> = [Word { text: "•", area: Area { x: 0, y: 0, w: 8, h: 20 } }]
+    for w in row(40, 0, "Buy more milk today").words { words.push(w.clone()) }
+    let line = Line.from_words(move words)
+    assert paragraphs_in([line]) == "• Buy more milk today"
+}
+
+test "Chinese rows have even letters and are still not code" {
+    let rows = [code_row(0, 0, "靴下のような 構造のものは"), code_row(26, 0, "靴は基本的に 靴底を備えて")]
+    assert !blocks_of(rows)[0].layout().is_code
+}

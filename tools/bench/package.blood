@@ -1,0 +1,5 @@
+Package {
+    name: "bench"
+    entry: "bench.main"
+    deps: [Dep { name: "nick" }, Dep { name: "nick.mac", allow_ffi: true }, Dep { name: "image", source: .Blood }]
+}

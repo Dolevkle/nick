@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang=en>
+<meta charset=utf-8>
+<title>Team chat</title>
+<style>
+body { margin: 0; font: 16px -apple-system, sans-serif; color: #1d1d1f; background: #f4f4f2; display: grid; grid-template-columns: 1fr 380px; min-height: 100vh }
+main { padding: 32px }
+h1 { font-size: 22px }
+canvas { display: none }
+img { display: block; border-radius: 12px; margin: 0 0 28px; box-shadow: 0 1px 6px #0003 }
+aside { background: #fff; border-left: 1px solid #ddd; padding: 24px; display: flex; flex-direction: column; gap: 14px }
+.box { border: 2px dashed #bbb; border-radius: 12px; padding: 14px; min-height: 150px; font: 13px/1.5 Menlo, monospace; white-space: pre-wrap; overflow: auto }
+.box:focus { outline: 3px solid #0a64ff66 }
+.box img { max-width: 100%; box-shadow: none; margin: 0 }
+.done { border: 2px solid #1a8f3c }
+button { font: inherit; padding: 10px 16px }
+output { font: 12px/1.6 Menlo, monospace; white-space: pre-wrap; color: #555 }
+</style>
+<main>
+<h1>Shared by Dana</h1>
+<img id=code alt="A picture of some code">
+<img id=shoe alt="A picture of a red shoe">
+</main>
+<aside>
+<button id=start>Start</button>
+<p>1. Paste the code from the picture here, as text.</p>
+<div class=box id=text contenteditable=plaintext-only aria-label="Paste the code here" role=textbox></div>
+<p>2. Drop just the shoe into this chat, without its background.</p>
+<div class=box id=chat contenteditable aria-label="Drop the shoe here" role=textbox></div>
+<output id=result aria-live=polite></output>
+</aside>
+<script>
+const CODE = `def total(rows):
+    sum = 0
+    for row in rows:
+        sum += row.price
+    return sum`;
+const byId = id => document.getElementById(id);
+
+function picture(width, height, draw) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width * 2;
+  canvas.height = height * 2;
+  const pen = canvas.getContext("2d");
+  pen.scale(2, 2);
+  draw(pen);
+  return canvas.toDataURL("image/png");
+}
+
+byId("code").width = 560;
+byId("code").src = picture(560, 190, pen => {
+  pen.fillStyle = "#1e1e2e";
+  pen.fillRect(0, 0, 560, 190);
+  pen.fillStyle = "#cdd6f4";
+  pen.font = "17px Menlo";
+  CODE.split("\n").forEach((line, i) => pen.fillText(line, 28, 44 + i * 28));
+});
+
+byId("shoe").width = 560;
+byId("shoe").src = picture(560, 330, pen => {
+  const wall = pen.createLinearGradient(0, 0, 0, 330);
+  wall.addColorStop(0, "#dfe6e4");
+  wall.addColorStop(1, "#b9c6c2");
+  pen.fillStyle = wall;
+  pen.fillRect(0, 0, 560, 330);
+  pen.fillStyle = "#0003";
+  pen.beginPath();
+  pen.ellipse(285, 266, 185, 11, 0, 0, 7);
+  pen.fill();
+  pen.fillStyle = "#c2372f";
+  pen.fill(new Path2D("M112 236 C104 190 112 150 124 118 C150 134 178 132 204 112 C236 150 276 172 330 180 C390 188 452 196 462 236 Z"));
+  pen.fillStyle = "#8f241e";
+  pen.fill(new Path2D("M112 236 C106 202 110 172 118 142 C140 160 150 200 152 236 Z"));
+  pen.fillStyle = "#fbfaf5";
+  pen.fill(new Path2D("M106 234 H466 C472 250 462 264 446 264 H128 C110 264 102 250 106 234 Z"));
+  pen.strokeStyle = "#fbfaf5";
+  pen.lineWidth = 6;
+  pen.lineCap = "round";
+  for (let i = 0; i < 4; i++) pen.stroke(new Path2D(`M${222 + i * 27} ${142 + i * 12} l-14 24`));
+});
+
+let began = 0;
+const times = {};
+
+function finish(task) {
+  if (!began || times[task]) return;
+  times[task] = (performance.now() - began) / 1000;
+  byId(task === "code" ? "text" : "chat").classList.add("done");
+  show();
+}
+
+function show() {
+  const seconds = task => times[task] ? times[task].toFixed(1) + " s" : "not yet";
+  byId("result").textContent = `Code pasted exactly: ${seconds("code")}\nPicture without its background: ${seconds("shoe")}`;
+}
+
+byId("start").onclick = () => {
+  began = performance.now();
+  delete times.code;
+  delete times.shoe;
+  for (const id of ["text", "chat"]) {
+    byId(id).textContent = "";
+    byId(id).classList.remove("done");
+  }
+  show();
+};
+
+byId("text").oninput = () => {
+  if (byId("text").innerText.replace(/\u00a0/g, " ").trimEnd() === CODE) finish("code");
+};
+
+async function take(data) {
+  const file = [...data.files].find(f => f.type.startsWith("image/"));
+  if (!file) return false;
+  const image = new Image();
+  image.src = URL.createObjectURL(file);
+  await image.decode();
+  byId("chat").append(image);
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const pen = canvas.getContext("2d");
+  pen.drawImage(image, 0, 0);
+  const { data: pixels } = pen.getImageData(0, 0, canvas.width, canvas.height);
+  let clear = 0;
+  for (let i = 3; i < pixels.length; i += 4) if (pixels[i] < 20) clear++;
+  if (clear > pixels.length / 4 * 0.1) finish("shoe");
+  return true;
+}
+
+byId("chat").ondragover = event => event.preventDefault();
+byId("chat").ondrop = event => {
+  event.preventDefault();
+  take(event.dataTransfer);
+};
+byId("chat").onpaste = event => {
+  event.preventDefault();
+  take(event.clipboardData);
+};
+</script>
+</html>

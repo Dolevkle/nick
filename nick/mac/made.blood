@@ -1,0 +1,49 @@
+namespace nick.mac
+
+pub struct Order {
+    pub aim: Aim
+    pub edition: u64
+    pub page: nick.Page
+    pub full: nick.Area
+    pub alpha: Vec<u8>
+}
+
+pub struct Made {
+    pub aim: Aim
+    pub edition: u64
+    pub turn: u64
+    pub grab: nick.Grab
+    pub picture: nick.Picture
+    pub area: nick.Area
+}
+
+pub fn make(o: Order) -> Option<Made> needs { Mac } {
+    let item = o.aim.item
+    let display = o.aim.display
+    let pad: i64 = if item.kind == .Object { 0 } else { 8 }
+    let area = nick.Area { x: item.area.x - pad, y: item.area.y - pad, w: item.area.w + pad * 2, h: item.area.h + pad * 2 }.clipped(o.full)
+    let picture = nick.Picture.blank(area.w, area.h)
+    if !Mac.read_pixels(display, area.x, area.y, area.w, area.h, mut picture.rgba) { return .None }
+    let grab = match item.kind {
+        .Text => nick.Grab.from_block(o.page, item.id.to_u64(), item.part)?
+        .Table => nick.Grab.from_table(o.page, item.id.to_u64(), item.part)?
+        .Thing => {
+            let inner = nick.Area { x: item.area.x - area.x, y: item.area.y - area.y, ..item.area }.clipped(picture.bounds())
+            let cut = picture.part(inner)
+            Mac.convert_to_srgb(display, inner.w.to_u64(), inner.h.to_u64(), mut cut.rgba)
+            let cutout = nick.Cutout { frame: o.page.frame(), at: nick.Pixel { x: area.x + inner.x, y: area.y + inner.y }, picture: cut }
+            nick.Grab.from_thing(move cutout, o.page, item.area)?
+        }
+        .Object => {
+            picture.cut_out(o.alpha)
+            picture.clean_edges()
+            Mac.convert_to_srgb(display, area.w.to_u64(), area.h.to_u64(), mut picture.rgba)
+            let cutout = nick.Cutout { frame: o.page.frame(), at: nick.Pixel { x: area.x, y: area.y }, picture: picture.clone() }
+            nick.Grab.from_cutout(move cutout, o.page)?
+        }
+    }
+    if item.kind != .Object { picture.round_corners(pad * 2) }
+    let rows = o.page.rows_in(item)
+    if rows.len() > 1 { picture.keep_rows([nick.Area { x: r.x - area.x, y: r.y - area.y, ..r } for r in rows], pad) }
+    .Some(Made { aim: o.aim, edition: o.edition, turn: o.page.frame().turn, grab, picture, area })
+}

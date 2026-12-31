@@ -1,0 +1,403 @@
+namespace bench
+
+priv struct Want {
+    kind: str
+    x: f64
+    y: f64
+    text: str
+}
+
+priv fn wants_of(truth: str) -> Vec<Want> fails { std.Malformed } {
+    let out: Vec<Want> = []
+    for row in truth.lines() {
+        let parts = row.split("\t")
+        if parts.len() != 8 { continue }
+        out.push(Want { kind: parts[0].clone(), x: std.num.parse_f64(parts[1])?, y: std.num.parse_f64(parts[2])?, text: parts[7].clone() })
+    }
+    out
+}
+
+priv fn marks(said: str) -> Vec<u8> {
+    let text = said.clone()
+    for mark in ["’", "‘", "“", "”", "•", "·", "¶", "–", "—", "…", "›", "→", "®", "™", "©"] { text = text.replace(mark, "") }
+    [if b >= 'A' && b <= 'Z' { b + 32 } else { b } for b in std.bytes.of_str(text) if b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= 128]
+}
+
+priv fn verdict(want: str, got: str) -> str {
+    let a = marks(want)
+    let b = marks(got)
+    if b.is_empty() { return "nothing" }
+    let off = distance(a, b)
+    if off * 10 <= a.len() { return "right" }
+    if b.len() * 10 > a.len() * 11 && off * 10 <= (b.len() - a.len()) * 10 + a.len() { return "too-much" }
+    if b.len() * 11 < a.len() * 10 && off * 10 <= (a.len() - b.len()) * 10 + a.len() { return "too-little" }
+    "wrong"
+}
+
+priv fn text_of(page: nick.Page, item: nick.Item) -> str {
+    let grab: Option<nick.Grab> = match item.kind {
+        .Text => nick.Grab.from_block(page, item.id.to_u64(), item.part)
+        .Table => nick.Grab.from_table(page, item.id.to_u64(), item.part)
+        .Object | .Thing => .None
+    }
+    if grab is .Some(g) { for f in g.flavors() { if f.flavor == .Text { return std.text.from_utf8_lossy(f.bytes) } } }
+    ""
+}
+
+priv fn flat(text: str) -> str { text.replace("\n", " ⏎ ").replace("\t", " ⇥ ") }
+
+priv fn audit(path: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let seen = load(path)?
+    let page = nick.Page.read(nick.FrameId { turn: 1, display: 0 }, seen.first, seen.lines, seen.tables)
+    let items = seen.things.clone()
+    for item in page.items() { items.push(item) }
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].replace(".read", "")
+    for w in wants_of(std.sys.Fs.read_text(path.replace(".read", ".truth"))?)? {
+        let at = nick.Pixel { x: (w.x * 2.0).to_i64(), y: (w.y * 2.0).to_i64() }
+        let got = ""
+        let result = "nothing"
+        let on = "-"
+        if nick.hit(items, at, 44) is .Some(item) {
+            on = "${item.kind}"
+            got = text_of(page, page.part_at(item, size_of(w.kind), at))
+            result = if w.kind == "picture" { if item.kind == .Object { "right" } else { "text" } } else { verdict(w.text, got) }
+        }
+        std.sys.Stdio.write_out("$name\t${w.kind}\t$result\t${w.x.to_i64()},${w.y.to_i64()}\t${w.text}\t${flat(got)}\t$on\n")?
+    }
+}
+
+priv fn shared_part(a: nick.Area, b: nick.Area) -> i64 {
+    let both = a.clipped(b)
+    if both.is_empty() { return 0 }
+    both.size() * 100 / (a.size() + b.size() - both.size())
+}
+
+priv const NEAR_EDGE: i64 = 12
+
+priv fn is_beside(a: nick.Area, b: nick.Area) -> bool {
+    (a.x - b.x).abs() <= NEAR_EDGE && (a.y - b.y).abs() <= NEAR_EDGE && (a.right() - b.right()).abs() <= NEAR_EDGE && (a.bottom() - b.bottom()).abs() <= NEAR_EDGE
+}
+
+priv fn thing_verdict(got: nick.Area, wanted: [nick.Area]) -> str {
+    for w in wanted { if shared_part(got, w) >= 90 || is_beside(got, w) { return "right" } }
+    let core = wanted[0].clipped(got).size() * 10
+    if core >= wanted[0].size() * 9 { return "too-big" }
+    if core >= got.size() * 9 { "too-small" } else { "wrong" }
+}
+
+priv fn role_of(role: str) -> Option<nick.Role> {
+    match role {
+        "AXStaticText" => .Some(.Text),
+        "AXImage" => .Some(.Picture),
+        "AXGroup" | "AXHeading" => .Some(.Group),
+        "AXList" | "AXOutline" | "AXTable" | "AXMenu" => .Some(.List),
+        "AXRow" => .Some(.Row),
+        "AXCell" => .Some(.Cell),
+        "AXLink" => .Some(.Link),
+        "AXButton" | "AXTextField" | "AXTextArea" | "AXPopUpButton" | "AXMenuItem" | "AXComboBox" | "AXRadioButton" | "AXCheckBox" | "AXMenuButton" => .Some(.Control),
+        _ => .None,
+    }
+}
+
+priv fn nodes_of(tree: str) -> Vec<nick.Node> fails { std.Malformed, std.Overflow } {
+    let out: Vec<nick.Node> = []
+    for row in tree.lines() {
+        let parts = row.split("\t")
+        if parts.len() < 7 { continue }
+        let .Some(role) = role_of(parts[1]) else { continue }
+        let n: Vec<i64> = []
+        for part in parts[3..7] { n.push((std.num.parse_f64(part)? * 2.0).to_i64()) }
+        if n[2] < 8 || n[3] < 8 { continue }
+        out.push(nick.Node { area: nick.Area { x: n[0], y: n[1], w: n[2], h: n[3] }, role, depth: std.num.parse_i64(parts[0])?.to_u32() })
+    }
+    out
+}
+
+priv fn today(page: nick.Page, at: nick.Pixel) -> Option<nick.Area> {
+    let item = nick.hit(page.items(), at, 44)?
+    .Some(page.part_at(item, .Paragraph, at).area)
+}
+
+priv fn steps_down(page: nick.Page, at: nick.Pixel) -> Vec<nick.Item> {
+    let out: Vec<nick.Item> = []
+    let items = page.items()
+    let size = nick.Size.Thing
+    let .Some(held) = page.pick(items, size, at, 44) else { return out }
+    while true {
+        let next = page.next_size(items, held, size, at, 44, true)
+        if next == size || out.len() > 6 { return out }
+        size = next
+        let .Some(found) = page.pick(items, size, at, 44) else { return out }
+        held = found
+        out.push(found)
+    }
+    out
+}
+
+priv fn things(path: str, asked: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let is_deep = asked.starts_with("parts-")
+    let mode = asked.replace("parts-", "")
+    let seen = load(path)?
+    let page = nick.Page.read(nick.FrameId { turn: 1, display: 0 }, seen.first, seen.lines, seen.tables)
+    let .Ok(picture) = try image.decode(std.sys.Fs.read(path.replace(".read", ".png"))?, image.Caps {}) else { return }
+    let p = nick.Picture { width: picture.w.to_i64(), height: picture.h.to_i64(), rgba: picture.pixels }
+    let t0 = std.perf.now_ns()
+    let shapes = nick.shapes_in(p, 2)
+    let t1 = std.perf.now_ns()
+    if mode == "tree" { shapes = nick.Shapes { plates: [], marks: [], strokes: [] } }
+    let nodes = if mode == "pixels" { [] } else { nodes_of(std.sys.Fs.read_text(path.replace(".read", ".tree"))?)? }
+    let found = nick.Things.read(page, shapes, page.passages(p, nodes), nodes, p.bounds(), 2)
+    let t3 = std.perf.now_ns()
+    let held = page.with_things(found)
+    for row in std.sys.Fs.read_text(path.replace(".read", ".truth"))?.lines() {
+        let parts = row.split("\t")
+        if parts.len() < 11 || parts[0].starts_with("part ") != is_deep { continue }
+        let n: Vec<i64> = []
+        for part in parts[1..11] { n.push((std.num.parse_f64(part)? * 2.0).to_i64()) }
+        let wanted = [nick.Area { x: n[2], y: n[3], w: n[4], h: n[5] }, nick.Area { x: n[6], y: n[7], w: n[8], h: n[9] }]
+        let at = nick.Pixel { x: n[0], y: n[1] }
+        let got = if mode == "today" { today(page, at) } else { found.at(at) }
+        let result = if got is .Some(a) { thing_verdict(a, wanted) } else { "nothing" }
+        if is_deep {
+            let steps = steps_down(held, at)
+            got = if steps.is_empty() { .None } else { .Some(steps[0].area) }
+            result = if found.at(at) is .Some(a) && thing_verdict(a, wanted) == "right" { "right" } else if got is .Some(a) { thing_verdict(a, wanted) } else { "nothing" }
+            for i in 1..steps.len() { if result != "right" && !result.starts_with("later") && thing_verdict(steps[i].area, wanted) == "right" { result = "later ${i + 1}" } }
+        }
+        let a = got ?? nick.Area { x: 0, y: 0, w: 0, h: 0 }
+        std.sys.Stdio.write_out("${parts[0]}\t$result\t${n[0]},${n[1]}\t${a.x},${a.y},${a.w},${a.h}\t${n[2]},${n[3]},${n[4]},${n[5]}\t${if parts.len() > 11 { parts[11].clone() } else { "" }}\n")?
+    }
+    if mode == "time" {
+        for size in [nick.Size.Thing, .Part, .Line] {
+            let items = page.items()
+            let slowest: u64 = 0
+            let all: u64 = 0
+            let count: u64 = 0
+            for y in 1..12i64 { for x in 1..12i64 {
+                let t = std.perf.now_ns()
+                let _ = held.pick(items, size, nick.Pixel { x: x * p.width / 12, y: y * p.height / 12 }, 44)
+                let took = std.perf.now_ns() - t
+                slowest = std.num.max(slowest, took)
+                all += took
+                count += 1
+            } }
+            std.sys.Stdio.eprintln("$size usual ${all / count / 1000} us, slowest ${slowest / 1000} us")
+        }
+ std.sys.Stdio.eprintln("shapes ${(t1 - t0) / 1000} group ${(t3 - t1) / 1000} pick ${(std.perf.now_ns() - t3) / 1000}") }
+}
+
+priv fn inspect(args: [str]) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let seen = load(args[0])?
+    let page = nick.Page.read(nick.FrameId { turn: 1, display: 0 }, seen.first, seen.lines, seen.tables)
+    let at = nick.Pixel { x: std.num.parse_i64(args[1])? * 2, y: std.num.parse_i64(args[2])? * 2 }
+    let items = seen.things.clone()
+    for item in page.items() { items.push(item) }
+    let .Some(item) = nick.hit(items, at, 44) else { return }
+    std.sys.Stdio.write_out("${item.kind} ${item.area.x},${item.area.y} ${item.area.w}x${item.area.h}\n")?
+    if item.kind != .Text { return }
+    let .Some(block) = page.block(item.id.to_u64()) else { return }
+    let layout = block.layout()
+    std.sys.Stdio.write_out("code ${layout.is_code}\n")?
+    for l in block.lines { std.sys.Stdio.write_out("line ${l.area.x},${l.area.y} ${l.area.w}x${l.area.h} ${l.words.len()}\n")? }
+    for c in nick.blocks_of(seen.lines) { if c.area.contains(at) { std.sys.Stdio.write_out("in ${c.area.x},${c.area.y} ${c.area.w}x${c.area.h} ${c.lines.len()}\n")? } }
+    for p in layout.paragraphs() {
+        std.sys.Stdio.write_out("--\n")?
+        for s in layout.strips() {
+            if s.from < p.from || s.from >= p.to { continue }
+            let a = layout.words[s.from].area
+            for w in layout.words[s.from..s.to] { a = a.joined(w.area) }
+            std.sys.Stdio.write_out("  ${a.x},${a.y} ${a.w}x${a.h} ${layout.text[layout.words[s.from].from..layout.words[s.to - 1].to]}\n")?
+        }
+    }
+}
+
+priv fn size_of(kind: str) -> nick.Size {
+    if kind == "word" || kind == "cell" { return .Word }
+    if kind == "sentence" { return .Sentence }
+    if kind == "row" || kind.starts_with("line") { .Line } else { .Paragraph }
+}
+
+priv fn wet_share(feel: nick.Feel, outline: nick.Outline) -> f32 {
+    let drops: Vec<f32> = []
+    feel.pack_drops(mut drops)
+    let reach = 9.0 * feel.scene().grain
+    let wet: u64 = 0
+    for s in outline.spots() {
+        let i: u64 = 0
+        while i + 2 < drops.len() {
+            let dx = drops[i] - s.x
+            let dy = drops[i + 1] - s.y
+            if drops[i + 2] > 0.5 && dx * dx + dy * dy < reach * reach {
+                wet += 1
+                break
+            }
+            i += 3
+        }
+    }
+    wet.to_f32() * 100.0 / outline.spots().len().to_f32()
+}
+
+priv fn cover(drops: [f32], grain: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> i64 {
+    let reach = 14.26 * grain
+    let all: i64 = 0
+    let wet: i64 = 0
+    let y = y0 + 1.0
+    while y < y1 {
+        let x = x0 + 1.0
+        while x < x1 {
+            let sum = 0.0f32
+            let i: u64 = 0
+            while i + 2 < drops.len() {
+                let dx = drops[i] - x
+                let dy = drops[i + 1] - y
+                let near = 1.0 - (dx * dx + dy * dy) / (reach * reach)
+                if near > 0.0 { sum += near * near * near }
+                i += 3
+            }
+            all += 1
+            if sum > 0.5 { wet += 1 }
+            x += 2.0
+        }
+        y += 2.0
+    }
+    wet * 100 / std.num.max(all, 1)
+}
+
+priv const SHAPES: [(str, f32, f32); 7] = [("word", 58.0, 18.0), ("line", 520.0, 18.0), ("sentence", 560.0, 44.0), ("passage", 640.0, 190.0), ("picture", 420.0, 300.0), ("column", 260.0, 700.0), ("page", 1200.0, 640.0)]
+priv const MOMENTS: [f32; 7] = [200.0, 300.0, 400.0, 500.0, 700.0, 1500.0, 4000.0]
+
+priv fn run_to(mut feel: nick.Feel, at: nick.Spot, mut now: f32, until: f32) {
+    while now < until {
+        feel.step(at, 1000.0 / 60.0)
+        now += 1000.0 / 60.0
+    }
+}
+
+priv fn around(shape: (str, f32, f32), x: f32, y: f32) -> nick.Outline { nick.Outline.around(x, y, shape.1, shape.2, 7.0) }
+
+priv fn blood() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for start in ["still", "ripple", "near", "move", "shrink"] {
+        for shape in SHAPES {
+            let feel = nick.Feel.idle()
+            let at = nick.Spot { x: 220.0, y: 212.0 }
+            feel.freeze(at, false)
+            let target = around(shape, 200.0, 200.0)
+            let now = 0.0f32
+            if start == "ripple" {
+                feel.point(.Some(target.clone()))
+                feel.spread([around(SHAPES[i], 100.0 + 90.0 * i.to_f32(), 120.0 + 80.0 * i.to_f32()) for i in 0..SHAPES.len()])
+                run_to(mut feel, at, mut now, nick.RIPPLE_MS)
+            }
+            if start == "move" {
+                feel.point(.Some(around(SHAPES[4], 800.0, 500.0)))
+                run_to(mut feel, nick.Spot { x: 850.0, y: 550.0 }, mut now, 1200.0)
+            }
+            if start == "near" {
+                feel.point(.Some(around(shape, 230.0, 174.0)))
+                run_to(mut feel, at, mut now, 1200.0)
+            }
+            if start == "shrink" {
+                feel.point(.Some(around(SHAPES[6], 100.0, 100.0)))
+                run_to(mut feel, at, mut now, 1200.0)
+            }
+            feel.point(.Some(target.clone()))
+            now = 0.0
+            let row = "$start\t${shape.0}"
+            for moment in MOMENTS {
+                run_to(mut feel, at, mut now, moment)
+                row.push("\t${wet_share(feel, target).to_i64()}")
+            }
+            let drops: Vec<f32> = []
+            feel.pack_drops(mut drops)
+            let grain = feel.scene().grain
+            let right = 200.0 + shape.1
+            let bottom = 200.0 + shape.2
+            row.push("\ton it ${cover(drops, grain, 200.0, 200.0, right, bottom)}\tnext to it ${(cover(drops, grain, 200.0, 180.0, right, 192.0) + cover(drops, grain, 200.0, bottom + 8.0, right, bottom + 20.0)) / 2}")
+            std.sys.Stdio.write_out("$row\n")?
+        }
+    }
+}
+
+priv fn wet_at(drops: [f32], grain: f32, x: f32, y: f32) -> bool {
+    let reach = 14.26 * grain
+    let sum = 0.0f32
+    let i: u64 = 0
+    while i + 2 < drops.len() {
+        let dx = drops[i] - x
+        let dy = drops[i + 1] - y
+        let near = 1.0 - (dx * dx + dy * dy) / (reach * reach)
+        if near > 0.0 { sum += near * near * near * std.f32.min(drops[i + 2] * 1.4, 1.0) }
+        i += 3
+    }
+    sum > 0.6
+}
+
+priv fn band() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("shape\tstarts\tends\tthick\ton the text\tpinched\tbroken\n")?
+    for shape in SHAPES {
+        let feel = nick.Feel.idle()
+        let at = nick.Spot { x: 220.0, y: 212.0 }
+        feel.freeze(at, false)
+        feel.point(.Some(around(shape, 200.0, 200.0)))
+        let now = 0.0f32
+        let inside = 0.0f32
+        let outside = 0.0f32
+        let on_text = 0.0f32
+        let gaps = 0.0f32
+        let rays = 0.0f32
+        let pinched = 0.0f32
+        let broken = 0.0f32
+        let ring = around(shape, 200.0, 200.0)
+        for look in 0..10u64 {
+            run_to(mut feel, at, mut now, 1000.0 + 330.0 * look.to_f32())
+            let drops: Vec<f32> = []
+            feel.pack_drops(mut drops)
+            let grain = feel.scene().grain
+            for i in 0..256u64 {
+                let seat = i.to_f32() / 256.0
+                let thick = thickness(drops, grain, ring.at(seat), ring.outward(seat))
+                if thick < 3.0 { pinched += 1.0 }
+                if thick < 1.0 { broken += 1.0 }
+            }
+            for side in 0..3u64 {
+                for step in 0..24u64 {
+                    let part = (step.to_f32() + 0.5) / 24.0
+                    let low = 99.0f32
+                    let high = -99.0f32
+                    let d = -8.0f32
+                    while d < 30.0 {
+                        let x = if side == 0 { 200.0 + shape.1 * part } else if side == 1 { 200.0 - d } else { 200.0 + shape.1 + d }
+                        let y = if side == 0 { 200.0 - d } else { 200.0 + shape.2 * part }
+                        if wet_at(drops, grain, x, y) {
+                            low = std.f32.min(low, d)
+                            high = d
+                        }
+                        d += 0.5
+                    }
+                    rays += 1.0
+                    if high < low {
+                        gaps += 1.0
+                        continue
+                    }
+                    inside += low
+                    outside += high
+                    if low < 0.0 { on_text += 1.0 }
+                }
+            }
+        }
+        let wet = std.f32.max(rays - gaps, 1.0)
+        std.sys.Stdio.write_out("${shape.0}\t${tenths(inside / wet)}\t${tenths(outside / wet)}\t${tenths((outside - inside) / wet)}\t${tenths(on_text * 100.0 / rays)}%\t${tenths(pinched * 100.0 / 2560.0)}%\t${tenths(broken * 100.0 / 2560.0)}%\n")?
+    }
+}
+
+priv fn thickness(drops: [f32], grain: f32, at: nick.Spot, away: nick.Spot) -> f32 {
+    let thick = 0.0f32
+    for step in 0..24u64 {
+        let far = step.to_f32() * 0.5 - 5.0
+        if wet_at(drops, grain, at.x + away.x * far, at.y + away.y * far) { thick += 0.5 }
+    }
+    thick
+}
+
+priv fn tenths(n: f32) -> f32 { std.f32.round(n * 10.0) / 10.0 }

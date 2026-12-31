@@ -1,0 +1,54 @@
+namespace nick
+
+priv fn draw_items(mut t: std.Tape) -> Vec<Item> {
+    let items: Vec<Item> = []
+    for id in 0..t.pick(12) {
+        let kind = [ItemKind.Text, .Table, .Object][t.pick(3)]
+        let area = Area { x: t.pick(30).to_i64(), y: t.pick(30).to_i64(), w: t.pick(12).to_i64(), h: t.pick(12).to_i64() }
+        items.push(Item { id: id.to_u32(), kind, area })
+    }
+    items
+}
+
+priv fn draw_pixel(mut t: std.Tape) -> Pixel { Pixel { x: t.pick(45).to_i64(), y: t.pick(45).to_i64() } }
+
+test "the same point gives the same item whatever order items were found in" {
+    verify.property(seed: 31, trials: 3000) { mut t =>
+        let items = draw_items(mut t)
+        let at = draw_pixel(mut t)
+        let reach = t.pick(12).to_i64()
+        let first = hit(items, at, reach)
+        for i in 0..items.len() {
+            let j = t.pick(items.len())
+            let held = items[i]
+            items[i] = items[j]
+            items[j] = held
+        }
+        first == hit(items, at, reach)
+    }
+}
+
+test "the item found is the nearest, and nothing is found only when nothing is in reach" {
+    verify.property(seed: 32, trials: 3000) { mut t =>
+        let items = draw_items(mut t)
+        let at = draw_pixel(mut t)
+        let reach = t.pick(12).to_i64()
+        let near = [i.area.distance_squared(at) for i in items if !i.area.is_empty() && i.area.distance_squared(at) <= reach * reach]
+        match hit(items, at, reach) {
+            .None => near.is_empty()
+            .Some(item) => {
+                let far = item.area.distance_squared(at)
+                let ok = !near.is_empty()
+                for d in near { if d < far { ok = false } }
+                ok
+            }
+        }
+    }
+}
+
+test "a small item inside a large one can be reached" {
+    let page = Item { id: 1, kind: .Object, area: Area { x: 0, y: 0, w: 500, h: 500 } }
+    let word = Item { id: 2, kind: .Text, area: Area { x: 100, y: 100, w: 20, h: 10 } }
+    assert hit([page, word], Pixel { x: 105, y: 105 }, 24) == .Some(word)
+    assert hit([page, word], Pixel { x: 300, y: 300 }, 24) == .Some(page)
+}

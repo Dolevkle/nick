@@ -1,0 +1,278 @@
+namespace nick
+
+@repr(C)
+pub struct Scene {
+    pub frame: f32
+    pub veil: f32
+    pub hole: f32
+    pub grain: f32
+    pub home_x: f32
+    pub home_y: f32
+    pub home_w: f32
+    pub home_h: f32
+    pub pull_x: f32
+    pub pull_y: f32
+    pub grab_x: f32
+    pub grab_y: f32
+    pub scale: f32
+    pub lift: f32
+    pub fade: f32
+    pub wobble: f32
+    pub pulse: f32
+    pub time: f32
+    pub pointer_x: f32
+    pub pointer_y: f32
+}
+
+@derive(Copy)
+pub struct Spread {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+priv struct Piece {
+    home: Spread
+    page: Outline
+    grab: Spot
+    x: motion.Value
+    y: motion.Value
+    scale: motion.Value
+    wobble: motion.Value
+    lift: f32
+    age: f32
+    torn: f32
+    ended: f32
+}
+
+pub struct Feel {
+    priv fluid: Fluid
+    priv outline: Option<Outline>
+    priv ripple: Vec<Outline>
+    priv rippled: f32
+    priv is_calm: bool
+    priv piece: Option<Piece>
+    priv at: Spot
+    priv hand: Hand
+    priv veil: f32
+    priv pulse: f32
+    priv time: f32
+}
+
+priv const FOLLOW: motion.Spring = motion.Spring { duration: 0.16, bounce: 0.12 }
+priv const STUCK: motion.Spring = motion.Spring { duration: 0.24, bounce: 0.0 }
+priv const SWELL: motion.Spring = motion.Spring { duration: 0.34, bounce: 0.35 }
+priv const SWING: motion.Spring = motion.Spring { duration: 0.42, bounce: 0.45 }
+priv const SNAP_POINTS: f32 = 90.0
+priv const SNAP_MS: f32 = 420.0
+priv const THAW_MS: f32 = 170.0
+pub const DROP_MS: f32 = 240.0
+pub const RIPPLE_MS: f32 = 650.0
+
+pub fn Feel.idle() -> Feel {
+    Feel {
+        fluid: Fluid.empty()
+        outline: .None
+        ripple: []
+        rippled: 0.0
+        is_calm: false
+        piece: .None
+        at: Spot { x: 0.0, y: 0.0 }
+        hand: Hand { x: 0.0, y: 0.0, dx: 0.0, dy: 0.0 }
+        veil: 0.0
+        pulse: 0.0
+        time: 0.0
+    }
+}
+
+pub fn Feel.freeze(mut f: Feel, at: Spot, is_calm: bool) {
+    f.is_calm = is_calm
+    f.ripple = []
+    f.fluid.pour(at.x + 15.0, at.y + 19.0)
+    f.outline = .None
+    f.piece = .None
+    f.at = at
+    f.hand = Hand { x: at.x, y: at.y, dx: 0.0, dy: 0.0 }
+    f.veil = 0.0
+    f.pulse = 0.0
+}
+
+pub fn Feel.point(mut f: Feel, move outline: Option<Outline>) {
+    if f.piece.is_some() { return }
+    if outline is .Some(to) && f.ripple.is_empty() { f.fluid.aim(to, f.at.x, f.at.y) }
+    f.outline = outline
+}
+
+pub fn Feel.spread(mut f: Feel, outlines: [Outline]) {
+    if f.is_calm || f.piece.is_some() || outlines.is_empty() { return }
+    f.ripple = outlines.to_vec()
+    f.rippled = 0.0
+    f.fluid.spread(outlines, f.at.x, f.at.y)
+}
+
+priv fn Feel.gather(mut f: Feel) {
+    f.ripple = []
+    if f.outline is .Some(to) { f.fluid.aim(to, f.at.x, f.at.y) }
+}
+
+pub fn Feel.tap(mut f: Feel, at: Spot) {
+    if !f.ripple.is_empty() { f.gather() }
+    f.fluid.splash(at.x, at.y, 7.0)
+    f.pulse = 1.0
+}
+
+pub fn Feel.pull(mut f: Feel, home: Spread, from: Spot) {
+    let page = match f.outline {
+        .Some(held) => held.clone()
+        .None => Outline.around(home.x, home.y, home.w, home.h, 4.0)
+    }
+    f.ripple = []
+    f.fluid.aim(page, from.x, from.y)
+    f.fluid.splash(from.x, from.y, 2.0)
+    f.piece = .Some(Piece {
+        home
+        page
+        grab: Spot { x: from.x - home.x, y: from.y - home.y }
+        x: motion.rest(0.0)
+        y: motion.rest(0.0)
+        scale: motion.rest(1.0)
+        wobble: motion.rest(0.0)
+        lift: 0.0
+        age: 0.0
+        torn: 0.0
+        ended: 0.0
+    })
+}
+
+pub fn Feel.drop(mut f: Feel) {
+    if f.piece is .Some(held) {
+        if held.ended == 0.0 {
+            let p = held.clone()
+            p.ended = 0.001
+            f.piece = .Some(p)
+            f.fluid.splash(f.at.x, f.at.y, 9.0)
+        }
+    }
+}
+
+pub fn Feel.is_dropped(f: Feel) -> bool { if f.piece is .Some(p) { p.ended >= DROP_MS } else { false } }
+
+priv fn Piece.step(mut p: Piece, at: Spot, ms: f32) {
+    let dt = ms / 1000.0
+    p.age += ms
+    let dx = at.x - p.home.x - p.grab.x
+    let dy = at.y - p.home.y - p.grab.y
+    if p.torn == 0.0 && (dx * dx + dy * dy > SNAP_POINTS * SNAP_POINTS || p.age > SNAP_MS) { p.torn = 0.001 }
+    if p.torn > 0.0 { p.torn += ms }
+    if p.ended > 0.0 { p.ended += ms }
+    let hold: f32 = if p.torn > 0.0 { 1.0 } else { 0.72 }
+    let give = if p.torn > 0.0 { FOLLOW } else { STUCK }
+    motion.retarget(mut p.x, dx * hold)
+    motion.retarget(mut p.y, dy * hold)
+    let _ = motion.advance(mut p.x, give, dt, 0.01)
+    let _ = motion.advance(mut p.y, give, dt, 0.01)
+    let carried = p.carried_scale()
+    motion.retarget(mut p.scale, if p.ended > 0.0 { carried * 0.9 } else if p.torn > 0.0 && p.torn < 130.0 { 1.05 } else if p.torn > 0.0 { carried } else { 1.02 })
+    let _ = motion.advance(mut p.scale, SWELL, dt, 0.0005)
+    motion.retarget(mut p.wobble, std.f32.clamp(p.x.v * -0.00006, -0.12, 0.12))
+    let _ = motion.advance(mut p.wobble, SWING, dt, 0.0005)
+    let most: f32 = if p.torn > 0.0 { 1.0 } else { 0.4 }
+    p.lift = std.f32.min(most, p.lift + dt * 7.0)
+}
+
+pub fn Feel.step(mut f: Feel, at: Spot, ms: f32) {
+    let hand = Hand { x: at.x, y: at.y, dx: std.f32.clamp(at.x - f.at.x, -40.0, 40.0), dy: std.f32.clamp(at.y - f.at.y, -40.0, 40.0) }
+    f.at = at
+    f.hand = hand
+    f.time += ms / 1000.0
+    f.veil = std.f32.min(1.0, f.veil + ms / 160.0)
+    f.pulse = std.f32.max(0.0, f.pulse - ms / 260.0)
+    if f.piece is .Some(held) {
+        let p = held.clone()
+        let was = Spot { x: p.x.x, y: p.y.x }
+        if f.is_calm { p.follow(at, ms) } else { p.step(at, ms) }
+        let carry = Spot { x: p.x.x - was.x, y: p.y.x - was.y }
+        let course: Course = if p.ended > 0.0 { .Gone } else {
+            .Torn { page: p.page.clone(), piece: carried(p), stretch: std.f32.clamp(p.torn, 0.0, 1.0) }
+        }
+        if f.is_calm { f.fluid.rest(course, hand) } else { f.fluid.step(course, hand, carry, ms) }
+        f.piece = .Some(p)
+        return
+    }
+    if !f.ripple.is_empty() {
+        f.rippled += ms
+        if f.rippled >= RIPPLE_MS { f.gather() }
+    }
+    let course: Course = if !f.ripple.is_empty() { .Everywhere { outlines: f.ripple.clone() } } else if f.outline is .Some(o) { .Around { outline: o.clone() } } else { .Bead }
+    if f.is_calm { f.fluid.rest(course, hand) } else { f.fluid.step(course, hand, Spot { x: 0.0, y: 0.0 }, ms) }
+}
+
+priv fn Piece.follow(mut p: Piece, at: Spot, ms: f32) {
+    p.age += ms
+    p.torn += ms
+    if p.ended > 0.0 { p.ended += ms }
+    p.x = motion.rest(at.x - p.home.x - p.grab.x)
+    p.y = motion.rest(at.y - p.home.y - p.grab.y)
+    p.scale = motion.rest(p.carried_scale())
+    p.lift = 1.0
+}
+
+priv fn Piece.carried_scale(p: Piece) -> f32 { std.f32.min(1.0, 260.0 / std.f32.max(p.home.w, p.home.h) + 0.35) }
+
+priv fn carried(p: Piece) -> Outline {
+    let ox = p.home.x + p.grab.x
+    let oy = p.home.y + p.grab.y
+    p.page.turned(Spot { x: ox, y: oy }, p.scale.x, p.wobble.x).moved(p.x.x, p.y.x)
+}
+
+pub fn Feel.scene(f: Feel) -> Scene {
+    let scene = Scene {
+        frame: 1.0
+        veil: f.veil
+        hole: 0.0
+        grain: f.fluid.grain()
+        home_x: 0.0
+        home_y: 0.0
+        home_w: 1.0
+        home_h: 1.0
+        pull_x: 0.0
+        pull_y: 0.0
+        grab_x: 0.0
+        grab_y: 0.0
+        scale: 1.0
+        lift: 0.0
+        fade: 0.0
+        wobble: 0.0
+        pulse: f.pulse
+        time: f.time
+        pointer_x: f.at.x
+        pointer_y: f.at.y
+    }
+    if f.piece is .Some(p) {
+        scene.frame = std.f32.clamp(1.0 - (p.torn - 60.0) / THAW_MS, 0.0, 1.0)
+        scene.hole = 1.0
+        scene.home_x = p.home.x
+        scene.home_y = p.home.y
+        scene.home_w = p.home.w
+        scene.home_h = p.home.h
+        scene.pull_x = p.x.x
+        scene.pull_y = p.y.x
+        scene.grab_x = p.grab.x
+        scene.grab_y = p.grab.y
+        scene.scale = p.scale.x
+        scene.lift = p.lift
+        scene.fade = std.f32.clamp(1.0 - p.ended / DROP_MS, 0.0, 1.0)
+        scene.wobble = p.wobble.x
+    }
+    scene
+}
+
+pub fn Feel.pack_drops(f: Feel, mut out: Vec<f32>) {
+    out.clear()
+    for d in f.fluid.drops() {
+        out.push(d.x)
+        out.push(d.y)
+        out.push(d.size)
+    }
+}

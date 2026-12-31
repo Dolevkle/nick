@@ -1,0 +1,560 @@
+namespace nick.mac
+
+priv const REACH_POINTS: f64 = 22.0
+priv const OBJECT_ROOM: u64 = 32
+priv const STILL_POINTS: f64 = 1.5
+priv const REST_MS: f64 = 70.0
+priv const FOOT_POINTS: f64 = 64.0
+priv const LOG_ROOM: u64 = 65536
+
+@derive(Copy, Eq)
+pub struct Aim {
+    pub display: u32
+    pub item: nick.Item
+}
+
+@derive(Copy)
+pub struct Choice {
+    pub reveal: nick.Reveal
+    pub can_narrow: bool
+    pub is_logging: bool
+    pub is_calm: bool
+}
+
+@derive(Copy)
+priv struct Look {
+    x: f64
+    y: f64
+    edition: u64
+}
+
+priv struct Sent {
+    turn: u64
+    path: str
+}
+
+pub struct Desk {
+    priv session: nick.Session
+    priv feel: nick.Feel
+    priv guide: nick.Guide
+    priv hint: nick.Hint
+    priv choice: Choice
+    priv places: Vec<Place>
+    priv pages: Vec<Option<nick.Page>>
+    priv asked: Vec<bool>
+    priv edition: u64
+    priv masks: Vec<bool>
+    priv things: Vec<Thing>
+    priv aim: Option<Aim>
+    priv looked: Option<Look>
+    priv size: nick.Size
+    priv early: Option<Happening>
+    priv rested: f64
+    priv ready: Option<Made>
+    priv drops: Vec<f32>
+    priv folder: str
+    priv sent: Vec<Sent>
+    priv log: Option<str>
+    priv notes: str
+    priv began: u64
+    priv has_glowed: bool
+    priv has_asked: bool
+}
+
+pub fn Desk.new(folder: str, log: Option<str>) -> Desk {
+    Desk {
+        session: nick.Session {}
+        feel: nick.Feel.idle()
+        guide: nick.Guide.quiet()
+        hint: .Quiet
+        choice: Choice { reveal: .Pointer, can_narrow: true, is_logging: false, is_calm: false }
+        places: []
+        pages: []
+        asked: []
+        edition: 0
+        masks: []
+        things: []
+        aim: .None
+        looked: .None
+        size: .Whole
+        early: .None
+        rested: 0.0
+        ready: .None
+        drops: []
+        folder: folder.clone()
+        sent: []
+        log: log.clone()
+        notes: ""
+        began: 0
+        has_glowed: false
+        has_asked: false
+    }
+}
+
+pub fn Desk.aim(d: Desk) -> Option<Aim> { d.aim }
+
+pub fn Desk.pages(d: Desk) -> [Option<nick.Page>] { d.pages.view_of() }
+
+priv fn Desk.search(d: Desk) -> nick.Search { if d.session.phase is .Frozen { search, .. } { search } else { .Nothing } }
+
+pub fn Desk.is_searched(d: Desk) -> bool { d.search() != .Nothing }
+
+pub fn Desk.items(d: Desk, display: u32) -> Vec<nick.Item> {
+    let out: Vec<nick.Item> = [t.item for t in d.things if t.display == display && !d.is_doubled(t)]
+    if d.page(display) is .Some(page) { for item in page.items() { out.push(item) } }
+    out
+}
+
+priv fn Desk.is_doubled(d: Desk, figure: Thing) -> bool {
+    if !figure.is_figure() { return false }
+    let a = figure.item.area
+    for t in d.things { if t.display == figure.display && !t.is_figure() && t.item.area.clipped(a).size() * 10 > a.size() * 6 { return true } }
+    false
+}
+
+priv fn Desk.page(d: Desk, display: u32) -> Option<nick.Page> {
+    if display.to_u64() < d.pages.len() { d.pages[display.to_u64()].clone() } else { .None }
+}
+
+priv fn spot(e: Happening) -> nick.Spot { nick.Spot { x: e.x.to_f32(), y: e.y.to_f32() } }
+
+pub fn Desk.handle(mut d: Desk, e: Happening, post: Post) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    let .Some(kind) = e.named() else { return }
+    match kind {
+        .KeyDown => d.advance(.KeyDown, e)?
+        .KeyUp => d.note(.KeyUp)
+        .Escaped => d.advance(.Escaped, e)?
+        .Captured => {
+            d.advance(.Captured { turn: e.turn }, e)?
+            if d.session.phase is .Frozen { search: .Nothing, .. } { d.note(.Frozen) }
+        }
+        .CaptureFailed => {
+            let is_ours = d.session.phase is .Capturing { .. } && e.turn == d.session.turn
+            d.advance(.CaptureFailed { turn: e.turn }, e)?
+            if is_ours { d.explain_failure(e)? }
+        }
+        .Clicked => {
+            d.look(e)
+            if d.search() == .Nothing || (d.aim.is_none() && d.search() != .Everything) { d.note(.EarlyClick) }
+            d.advance(.Picked { found: d.aim.is_some() }, e)?
+        }
+        .Pulled => {
+            d.look(e)
+            if d.is_searched() && d.aim.is_some() { d.advance(.Pulled, e)? } else if d.session.is_covering() {
+                let is_early = d.search() != .Everything
+                d.note(if is_early { .EarlyPull } else { .EmptyPull })
+                d.tell(if is_early { .TooEarly } else { .Empty }, e)?
+            }
+        }
+        .Sized => {
+            if d.choice.can_narrow { d.resize(e) }
+        }
+        .DragEnded => {
+            d.note(.Dropped { is_taken: e.button != 0 })
+            d.advance(.DragEnded, e)?
+        }
+        .Interrupted => d.advance(.Interrupted, e)?
+        .Checked => d.advance(.Checked { button: e.button != 0, typing: e.key != 0, still_ms: e.ms }, e)?
+        .PageRead => {
+            let at = e.display.to_u64()
+            if e.turn != d.session.turn || !d.session.is_covering() || at >= d.asked.len() { return }
+            let is_first = !d.asked[at]
+            d.asked[at] = true
+            let _ = post.jobs.try_send(.Read { frame: nick.FrameId { turn: e.turn, display: e.display }, place: d.places[at], is_first })
+        }
+        .PageFound => {
+            let .Ok(found) = post.found.try_recv() else { return }
+            if found.turn() != d.session.turn || !d.session.is_covering() { return }
+            match found {
+                .Made(made) => { if d.aim == .Some(made.aim) && made.edition == d.edition { d.ready = .Some(made.clone()) } }
+                .Grouped { page } => {
+                    let at = page.frame().display.to_u64()
+                    if at < d.pages.len() {
+                        d.conceal(page)
+                        d.pages[at] = .Some(page.clone())
+                    }
+                }
+                .Page { page, figures } => {
+                    d.accept(page)
+                    for f in figures { d.things.push(f.clone()) }
+                    d.learn(e)?
+                }
+            }
+        }
+        .TreeRead => {
+            if e.turn != d.session.turn || !d.session.is_covering() { return }
+            for i in 0..d.pages.len() { if d.pages[i].clone() is .Some(page) { let _ = post.jobs.try_send(.Group { page, place: d.places[i] }) } }
+        }
+        .ObjectsFound => {
+            if e.turn != d.session.turn || !d.session.is_covering() || e.display.to_u64() >= d.masks.len() { return }
+            d.find_objects(e.display)
+            d.masks[e.display.to_u64()] = true
+            d.learn(e)?
+        }
+        .Ticked => {
+            d.look(e)
+            d.rested += e.ms
+            if d.rested >= REST_MS && d.rested - e.ms < REST_MS && d.order() is .Some(order) { let _ = post.jobs.try_send(.Make(order)) }
+            d.feel.step(spot(e), e.ms.to_f32())
+            d.feel.pack_drops(mut d.drops)
+            Mac.draw(d.feel.scene(), d.drops)
+            if d.feel.is_dropped() {
+                d.feel = nick.Feel.idle()
+                Mac.let_go()
+            }
+            if d.session.is_covering() {
+                d.guide.step(e.ms)
+                d.show_hint(e)?
+            }
+        }
+        .Ready => {
+            Mac.say(c"🩸", c"Ready")
+            if !d.session.is_covering() { d.float(if Mac.may_look() { .Welcome } else { .NotAllowed }, e)? }
+        }
+        .Cooled => d.tidy(e.turn)
+        .Unapproved => d.seek_approval()
+    }
+}
+
+priv fn Desk.resize(mut d: Desk, e: Happening) needs { Mac } {
+    d.look(e)
+    let .Some(was) = d.aim else { return }
+    let .Some(page) = d.page(was.display) else { return }
+    let shown = d.places[was.display.to_u64()].shown()
+    d.size = page.next_size(d.items(was.display), was.item, d.size, shown.to_pixel(nick.Point { x: e.x, y: e.y }), d.reach(shown), e.button == 1)
+    d.looked = .None
+    d.look(e)
+}
+
+priv fn Desk.learn(mut d: Desk, e: Happening) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    if !d.is_read() { return }
+    d.advance(.Searched { turn: d.session.turn }, e)?
+    for is_found in d.masks { if !is_found { return } }
+    if d.search() == .Words {
+        d.guide.settle()
+        d.advance(.Settled { turn: d.session.turn }, e)?
+        if d.choice.reveal == .Ripple { d.feel.spread(d.outlines()) }
+    }
+    if d.choice.reveal == .Outlines || (d.choice.reveal == .Ripple && d.choice.is_calm) { d.draw_outlines() }
+}
+
+priv fn Desk.outlines(d: Desk) -> Vec<nick.Outline> {
+    let out: Vec<nick.Outline> = []
+    for display in 0..d.places.len().to_u32() { for item in d.items(display) { out.push(d.outline_of(Aim { display, item })) } }
+    out
+}
+
+priv fn Desk.draw_outlines(d: Desk) needs { Mac } {
+    let spots: Vec<f32> = []
+    for o in d.outlines() {
+        for s in o.spots() {
+            spots.push(s.x)
+            spots.push(s.y)
+        }
+    }
+    Mac.outline(spots)
+}
+
+priv fn Desk.seek_approval(mut d: Desk) needs { Mac } {
+    let approval = nick.Approval { is_seen_now: Mac.may_look(), is_seen_afresh: Mac.may_look_afresh(), is_same_nick: Mac.is_same_nick(), is_on_its_own: Mac.is_on_its_own(), has_asked: d.has_asked, was_reopened: Mac.was_reopened() }
+    match approval.step() {
+        .Nothing => {}
+        .ClearAndAsk => {
+            Mac.clear_approval()
+            Mac.ask_approval()
+        }
+        .Ask => Mac.ask_approval()
+        .OpenAgain => Mac.open_again()
+    }
+    d.has_asked = true
+}
+
+priv fn Desk.explain_failure(mut d: Desk, e: Happening) needs { Mac, std.mem.Arena } fails { std.Malformed } {
+    let is_allowed = Mac.may_look()
+    d.note(if is_allowed { .NoPicture } else { .NotAllowed })
+    d.float(if is_allowed { .NoPicture } else { .NotAllowed }, e)?
+}
+
+priv fn Desk.float(mut d: Desk, hint: nick.Hint, e: Happening) needs { Mac, std.mem.Arena } fails { std.Malformed } {
+    d.hint = hint
+    let at = foot_of(known_places(), e)
+    Mac.hint(std.ffi.CStr.from_str(hint.line())?, at.x, at.y, if hint == .NotAllowed { 12.0 } else { 6.0 }, hint == .NotAllowed)
+}
+
+priv fn Desk.show_hint(mut d: Desk, e: Happening) needs { Mac, std.mem.Arena } fails { std.Malformed } {
+    let hint = d.guide.hint()
+    if hint == d.hint { return }
+    d.hint = hint
+    let at = if hint.is_by_pointer() { nick.Point { x: e.x, y: e.y + 66.0 } } else { foot_of(d.places, e) }
+    Mac.hint(std.ffi.CStr.from_str(hint.line())?, at.x, at.y, 0.0, false)
+}
+
+priv fn Desk.tell(mut d: Desk, message: nick.Hint, e: Happening) needs { Mac, std.mem.Arena } fails { std.Malformed } {
+    d.guide.tell(message)
+    d.hint = .Quiet
+    d.show_hint(e)?
+}
+
+priv fn foot_of(places: [Place], e: Happening) -> nick.Point {
+    for p in places { if e.x >= p.x && e.y >= p.y && e.x < p.x + p.width && e.y < p.y + p.height { return nick.Point { x: p.x + p.width / 2.0, y: p.y + p.height - FOOT_POINTS } } }
+    nick.Point { x: e.x, y: e.y }
+}
+
+priv fn Desk.note(mut d: Desk, n: nick.Note) needs { Mac } {
+    if !d.choice.is_logging || d.log.is_none() || d.notes.len() > LOG_ROOM { return }
+    let now = std.perf.now_ns()
+    if n is .KeyDown { .. } { d.began = now }
+    d.notes.push(n.line(Mac.wall_ms(), (now - d.began) / 1000000, d.session.turn))
+}
+
+priv fn Desk.save_notes(mut d: Desk) needs { Mac, std.sys.Fs } {
+    if d.notes.is_empty() { return }
+    let .Some(path) = d.log.clone() else { return }
+    if (try append(path, d.notes)) is .Err(_) { Mac.say(c"🩸", c"The timing log could not be written") }
+    d.notes = ""
+}
+
+priv fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+}
+
+priv fn Desk.advance(mut d: Desk, event: nick.Event, e: Happening) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    let commands: Vec<nick.Command> = []
+    d.session.step(event, mut commands)
+    for command in commands {
+        match command {
+            .Cover => {
+                Mac.cover()
+                Mac.hint(c"", 0.0, 0.0, 0.0, false)
+                d.hint = .Quiet
+                d.choice = known_choice()
+                d.note(.KeyDown { reveal: d.choice.reveal, can_narrow: d.choice.can_narrow })
+                d.feel.freeze(spot(e), d.choice.is_calm)
+                d.guide.freeze()
+                d.size = if d.choice.can_narrow { .Thing } else { .Whole }
+                d.has_glowed = false
+            }
+            .Capture { turn } => {
+                d.places = known_places()
+                d.clear()
+                Mac.capture(turn)
+            }
+            .Show { turn } => Mac.show(turn)
+            .Copy => {
+                if d.build() is .Some(made) {
+                    d.offer(made.grab.copied(), .None)
+                    if Mac.copy() {
+                        d.note(.Copied { kind: made.aim.item.kind, size: d.size })
+                        d.feel.tap(spot(e))
+                        d.tell(.Copied { hidden: made.grab.hidden() }, e)?
+                    }
+                } else { d.tell(.Empty, e)? }
+            }
+            .Wait => {
+                d.early = .Some(e)
+                d.tell(.Waiting, e)?
+            }
+            .Retry => {
+                if d.early is .Some(click) {
+                    d.early = .None
+                    d.look(click)
+                    d.advance(.Picked { found: d.aim.is_some() }, click)?
+                }
+            }
+            .Miss => {
+                d.note(.EmptyClick)
+                d.tell(.Empty, e)?
+            }
+            .Lift => { if !d.lift(e) { d.advance(.DragEnded, e)? } }
+            .Uncover => {
+                Mac.uncover()
+                d.guide = nick.Guide.quiet()
+                d.show_hint(e)?
+                if why_left(event) is .Some(why) { d.note(.Left { why }) }
+                d.save_notes()
+            }
+            .Forget { turn } => {
+                Mac.forget(turn)
+                if turn == d.session.turn { d.clear() }
+            }
+            .LetGo => {
+                d.feel.drop()
+                d.save_notes()
+            }
+        }
+    }
+}
+
+priv fn why_left(event: nick.Event) -> Option<nick.Leave> {
+    match event {
+        .KeyDown => .Some(.Key)
+        .Escaped => .Some(.Escape)
+        .Interrupted => .Some(.Elsewhere)
+        .Checked { typing, .. } => .Some(if typing { .Typing } else { .Alone })
+        .Captured { .. } | .CaptureFailed { .. } | .Searched { .. } | .Settled { .. } | .Picked { .. } | .Pulled | .DragEnded => .None
+    }
+}
+
+priv fn known_choice() -> Choice needs { Mac } {
+    Choice {
+        reveal: nick.Reveal.from_number(Mac.choice(0))
+        can_narrow: Mac.choice(1) == 0
+        is_logging: Mac.choice(2) != 0
+        is_calm: Mac.choice(3) != 0
+    }
+}
+
+priv fn Desk.is_read(d: Desk) -> bool {
+    for held in d.pages { if held.is_none() { return false } }
+    true
+}
+
+pub fn known_places() -> Vec<Place> needs { Mac } {
+    let none = Place { id: 0, padding: 0, x: 0.0, y: 0.0, width: 0.0, height: 0.0, scale: 1.0 }
+    let out: Vec<Place> = Vec.filled<Place>(16, none)
+    let count = Mac.displays(mut out)
+    out.truncate(count)
+    out
+}
+
+priv fn Desk.clear(mut d: Desk) {
+    d.pages = [.None for _ in d.places]
+    d.asked = [false for _ in d.places]
+    d.edition += 1
+    d.masks = [false for _ in d.places]
+    d.things.clear()
+    d.early = .None
+    d.aim = .None
+    d.looked = .None
+    d.ready = .None
+}
+
+priv fn Desk.accept(mut d: Desk, page: nick.Page) needs { Mac } {
+    d.conceal(page)
+    d.pages[page.frame().display.to_u64()] = .Some(page.clone())
+    d.edition += 1
+    d.ready = .None
+    d.rested = 0.0
+}
+
+priv fn Desk.conceal(d: Desk, page: nick.Page) needs { Mac } {
+    let display = page.frame().display
+    let full = d.places[display.to_u64()].shown().frame()
+    for area in page.secrets().areas() {
+        let near = nick.Area { x: area.x - 1, y: area.y - 1, w: area.w + 2, h: area.h + 2 }.clipped(full)
+        if near.is_empty() { continue }
+        let picture = nick.Picture.blank(near.w, near.h)
+        if !Mac.read_pixels(display, near.x, near.y, near.w, near.h, mut picture.rgba) { continue }
+        picture.conceal(nick.Area { x: area.x - near.x, y: area.y - near.y, w: area.w, h: area.h })
+        let _ = Mac.write_pixels(display, near.x, near.y, near.w, near.h, picture.rgba)
+    }
+}
+
+priv fn Desk.find_objects(mut d: Desk, display: u32) needs { Mac } {
+    let place = d.places[display.to_u64()]
+    let nothing: Vec<u8> = []
+    for i in 0..OBJECT_ROOM {
+        let at: [i32; 4] = [0, 0, 0, 0]
+        let size = Mac.object(display, i, mut at, mut nothing)
+        if size == 0 { break }
+        let alpha: Vec<u8> = Vec.filled<u8>(size, 0)
+        let _ = Mac.object(display, i, mut at, mut alpha)
+        let area = nick.Area { x: at[0].to_i64(), y: at[1].to_i64(), w: at[2].to_i64(), h: at[3].to_i64() }
+        d.things.push(Thing.from_mask(i.to_u32(), display, place, area, alpha))
+    }
+}
+
+priv fn Desk.reach(d: Desk, shown: nick.Display) -> i64 { if d.search() == .Everything { (REACH_POINTS * shown.scale).to_i64() } else { 0 } }
+
+priv fn Desk.is_resting(d: Desk, e: Happening) -> bool {
+    let .Some(aim) = d.aim else { return false }
+    let .Some(look) = d.looked else { return false }
+    (aim.item.kind == .Thing || look.edition == d.edition) && (look.x - e.x).abs() < STILL_POINTS && (look.y - e.y).abs() < STILL_POINTS
+}
+
+priv fn Desk.look(mut d: Desk, e: Happening) needs { Mac } {
+    if !d.session.is_covering() || d.is_resting(e) { return }
+    d.looked = .Some(Look { x: e.x, y: e.y, edition: d.edition })
+    let next: Option<Aim> = .None
+    for i in 0..d.places.len() {
+        let shown = d.places[i].shown()
+        let at = shown.to_pixel(nick.Point { x: e.x, y: e.y })
+        if !shown.frame().contains(at) { continue }
+        let display = i.to_u32()
+        let items = d.items(display)
+        let found = if d.page(display) is .Some(page) { page.pick(items, d.size, at, d.reach(shown)) } else { nick.hit(items, at, d.reach(shown)) }
+        if found is .Some(item) { next = .Some(Aim { display, item }) }
+    }
+    if next == d.aim { return }
+    d.aim = next
+    d.ready = .None
+    d.rested = 0.0
+    d.feel.point(if next is .Some(aim) { .Some(d.outline_of(aim)) } else { .None })
+    d.guide.point(if next is .Some(aim) { .Some(aim.item) } else { .None }, d.size, d.choice.can_narrow)
+    if next.is_some() && !d.has_glowed {
+        d.has_glowed = true
+        d.note(.Glow)
+    }
+}
+
+priv fn Desk.outline_of(d: Desk, aim: Aim) -> nick.Outline {
+    for t in d.things { if aim.item.kind == .Object && t.display == aim.display && t.item == aim.item { return t.outline.clone() } }
+    let rows: Vec<nick.Area> = [aim.item.area]
+    if d.size == .Sentence && d.page(aim.display) is .Some(page) { rows = page.rows_in(aim.item) }
+    nick.Outline.around_rows([d.places[aim.display.to_u64()].spread(r) for r in rows], GLOW_GAP)
+}
+
+priv fn Desk.order(d: Desk) -> Option<Order> {
+    let aim = d.aim?
+    let page = d.page(aim.display)?
+    let alpha: Vec<u8> = []
+    if aim.item.kind == .Object { for t in d.things { if t.display == aim.display && t.item == aim.item { alpha = t.alpha.clone() } } }
+    .Some(Order { aim, edition: d.edition, page, full: d.places[aim.display.to_u64()].shown().frame(), alpha })
+}
+
+priv fn Desk.build(d: Desk) -> Option<Made> needs { Mac } {
+    if d.ready.is_some() { return d.ready.clone() }
+    make(d.order()?)
+}
+
+priv fn Desk.lift(mut d: Desk, e: Happening) -> bool needs { Mac, std.sys.Fs, std.mem.Arena } {
+    let .Some(made) = d.build() else { return false }
+    let file = d.write_file(made.grab, d.session.turn)
+    d.offer(made.grab.flavors(), file)
+    Mac.set_piece(made.picture.width.to_u64(), made.picture.height.to_u64(), made.picture.rgba)
+    d.feel.pull(d.places[made.aim.display.to_u64()].spread(made.area), spot(e))
+    if file is .Some(path) { d.sent.push(Sent { turn: d.session.turn, path }) }
+    let is_lifted = Mac.lift()
+    if is_lifted { d.note(.Lifted { kind: made.aim.item.kind, size: d.size }) }
+    is_lifted
+}
+
+priv fn Desk.write_file(d: Desk, grab: nick.Grab, turn: u64) -> Option<str> needs { std.sys.Fs } {
+    for f in grab.flavors() {
+        if f.flavor != .Png { continue }
+        let path = "${d.folder}/Nick $turn.png"
+        if (try std.sys.Fs.write(path, f.bytes)) is .Ok(_) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn Desk.tidy(mut d: Desk, turn: u64) needs { std.sys.Fs } {
+    let kept: Vec<Sent> = []
+    for s in d.sent { if s.turn != turn || (try std.sys.Fs.remove(s.path)) is .Err(_) { kept.push(s.clone()) } }
+    d.sent = kept
+}
+
+priv fn Desk.offer(mut d: Desk, flavors: [nick.Flavored], file: Option<str>) needs { Mac, std.mem.Arena } {
+    if file is .Some(path) { Mac.offer(c"public.file-url", std.bytes.of_str("file://${path.replace(" ", "%20")}")) }
+    for f in flavors {
+        let kind = match f.flavor {
+            .Text => c"public.utf8-plain-text"
+            .Tsv => c"public.utf8-tab-separated-values-text"
+            .Html => c"public.html"
+            .Png => c"public.png"
+        }
+        Mac.offer(kind, f.bytes)
+    }
+}

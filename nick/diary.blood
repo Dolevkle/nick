@@ -1,0 +1,93 @@
+namespace nick
+
+@derive(Copy, Eq, Show)
+pub enum Reveal { Pointer, Ripple, Outlines }
+
+@derive(Copy, Eq, Show)
+pub enum Leave { Escape, Key, Alone, Typing, Elsewhere }
+
+@derive(Copy, Eq, Show)
+pub enum Note {
+    KeyDown { reveal: Reveal, can_narrow: bool }
+    KeyUp
+    Frozen
+    Glow
+    EarlyClick
+    EmptyClick
+    EarlyPull
+    EmptyPull
+    Copied { kind: ItemKind, size: Size }
+    Lifted { kind: ItemKind, size: Size }
+    Dropped { is_taken: bool }
+    NotAllowed
+    NoPicture
+    Left { why: Leave }
+}
+
+pub fn Note.line(n: Note, wall_ms: u64, ms: u64, turn: u64) -> str { "$wall_ms\t$turn\t$ms\t${n.words()}\n" }
+
+priv fn Note.words(n: Note) -> str {
+    match n {
+        .KeyDown { reveal, can_narrow } => "key-down ${reveal.word()} ${if can_narrow { "narrow" } else { "whole-only" }}"
+        .KeyUp => "key-up"
+        .Frozen => "frozen"
+        .Glow => "first-glow"
+        .EarlyClick => "early-click"
+        .EmptyClick => "empty-click"
+        .EarlyPull => "early-pull"
+        .EmptyPull => "empty-pull"
+        .Copied { kind, size } => "copied ${kind.word()} ${size.word()}"
+        .Lifted { kind, size } => "lifted ${kind.word()} ${size.word()}"
+        .Dropped { is_taken } => if is_taken { "dropped taken" } else { "dropped nowhere" }
+        .NotAllowed => "not-allowed"
+        .NoPicture => "no-picture"
+        .Left { why } => "left ${why.word()}"
+    }
+}
+
+pub fn Reveal.from_number(n: u32) -> Reveal {
+    match n {
+        1 => .Ripple
+        2 => .Outlines
+        _ => .Pointer
+    }
+}
+
+priv fn Reveal.word(r: Reveal) -> str {
+    match r {
+        .Pointer => "pointer"
+        .Ripple => "ripple"
+        .Outlines => "outlines"
+    }
+}
+
+priv fn Leave.word(l: Leave) -> str {
+    match l {
+        .Escape => "escape"
+        .Key => "key"
+        .Alone => "alone"
+        .Typing => "typing"
+        .Elsewhere => "elsewhere"
+    }
+}
+
+priv fn ItemKind.word(k: ItemKind) -> str {
+    match k {
+        .Text => "text"
+        .Table => "table"
+        .Object => "object"
+        .Thing => "thing"
+    }
+}
+
+priv fn Size.word(s: Size) -> str {
+    match s {
+        .Whole => "whole"
+        .Thing => "thing"
+        .Part => "part"
+        .Paragraph => "paragraph"
+        .Sentence => "sentence"
+        .Line => "line"
+        .Word => "word"
+    }
+}

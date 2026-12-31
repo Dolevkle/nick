@@ -1,0 +1,89 @@
+namespace nick
+
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub x: f64
+    pub y: f64
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Pixel {
+    pub x: i64
+    pub y: i64
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Area {
+    pub x: i64
+    pub y: i64
+    pub w: i64
+    pub h: i64
+}
+
+@derive(Copy, Eq, Show)
+pub struct Display {
+    pub id: u32
+    pub origin: Point
+    pub width: i64
+    pub height: i64
+    pub scale: f64
+}
+
+pub fn Display.to_pixel(d: Display, p: Point) -> Pixel {
+    Pixel {
+        x: ((p.x - d.origin.x) * d.scale).floor().to_i64()
+        y: ((p.y - d.origin.y) * d.scale).floor().to_i64()
+    }
+}
+
+pub fn Display.to_point(d: Display, at: Pixel) -> Point {
+    Point {
+        x: d.origin.x + (at.x.to_f64() + 0.5) / d.scale
+        y: d.origin.y + (at.y.to_f64() + 0.5) / d.scale
+    }
+}
+
+pub fn Display.frame(d: Display) -> Area {
+    Area {
+        x: 0
+        y: 0
+        w: (d.width.to_f64() * d.scale).floor().to_i64()
+        h: (d.height.to_f64() * d.scale).floor().to_i64()
+    }
+}
+
+pub fn Area.contains(a: Area, at: Pixel) -> bool {
+    at.x >= a.x && at.y >= a.y && at.x < a.x + a.w && at.y < a.y + a.h
+}
+
+pub fn Area.is_empty(a: Area) -> bool { a.w <= 0 || a.h <= 0 }
+
+pub fn Area.size(a: Area) -> i64 { if a.is_empty() { 0 } else { a.w * a.h } }
+
+pub fn Area.right(a: Area) -> i64 { a.x + a.w }
+
+pub fn Area.bottom(a: Area) -> i64 { a.y + a.h }
+
+pub fn Area.middle(a: Area) -> Pixel { Pixel { x: a.x + a.w / 2, y: a.y + a.h / 2 } }
+
+pub fn Area.clipped(a: Area, b: Area) -> Area {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let w = std.num.min(a.right(), b.right()) - x
+    let h = std.num.min(a.bottom(), b.bottom()) - y
+    if w <= 0 || h <= 0 { Area { x, y, w: 0, h: 0 } } else { Area { x, y, w, h } }
+}
+
+pub fn Area.joined(a: Area, b: Area) -> Area {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    Area { x, y, w: std.num.max(a.right(), b.right()) - x, h: std.num.max(a.bottom(), b.bottom()) - y }
+}
+
+pub fn Area.distance_squared(a: Area, at: Pixel) -> i64 {
+    let dx = std.num.max(std.num.max(a.x - at.x, at.x - (a.right() - 1)), 0)
+    let dy = std.num.max(std.num.max(a.y - at.y, at.y - (a.bottom() - 1)), 0)
+    dx * dx + dy * dy
+}

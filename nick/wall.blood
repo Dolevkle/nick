@@ -1,0 +1,188 @@
+namespace nick
+
+priv const CHANGE: i64 = 9
+priv const BESIDE: i64 = 3
+priv const BEYOND: i64 = 9
+priv const REACH: i64 = 12
+priv const COLUMNS: i64 = 32
+
+priv fn is_edge(p: Picture, x: i64, y: i64, side: i64, paper: Shade) -> bool {
+    apart(shade_at(p, x + side * BESIDE, y), paper) < CHANGE && apart(shade_at(p, x + side * BEYOND, y), paper) < CHANGE
+        && apart(shade_at(p, x - side * BESIDE, y), paper) >= CHANGE && apart(shade_at(p, x - side * BEYOND, y), paper) >= CHANGE
+}
+
+priv fn has_paper_beside(p: Picture, x: i64, side: i64, line: Area) -> bool {
+    let paper = shade_at(p, x + side * BESIDE, line.middle().y)
+    let misses: i64 = 0
+    for y in line.y..line.bottom() {
+        if is_edge(p, x, y, side, paper) { continue }
+        misses += 1
+        if misses * 8 > line.h { return false }
+    }
+    let more: i64 = 0
+    for way in [-1i64, 1] {
+        let y = if way < 0 { line.y - 1 } else { line.bottom() }
+        misses = 0
+        while y >= 0 && y < p.height && more < line.h && misses * 8 <= line.h {
+            if is_edge(p, x, y, side, paper) { more += 1 } else { misses += 1 }
+            y += way
+        }
+    }
+    more >= line.h
+}
+
+priv fn is_wall(p: Picture, x: i64, line: Area) -> bool {
+    x >= BEYOND && x + BEYOND < p.width && (has_paper_beside(p, x, 1, line) || has_paper_beside(p, x, -1, line))
+}
+
+priv fn walls_near(p: Picture, line: Area) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let from: Option<i64> = .None
+    for x in std.num.max(line.x - line.h * REACH, 0)..std.num.min(line.right() + line.h * REACH, p.width) + 1 {
+        let here = is_wall(p, x, line)
+        if here && from.is_none() { from = .Some(x) }
+        if from is .Some(began) {
+            if here { continue }
+            out.push((began + x) / 2)
+            from = .None
+        }
+    }
+    out
+}
+
+priv fn is_end(p: Picture, x: i64, y: i64, way: i64, line: Area, paper: Shade) -> bool {
+    if y - BEYOND < 0 || y + BEYOND >= p.height { return false }
+    if apart(shade_at(p, x - BESIDE, y + way * BEYOND), shade_at(p, x + BESIDE, y + way * BEYOND)) >= CHANGE { return false }
+    let misses: i64 = 0
+    for i in 0..COLUMNS {
+        let at = line.x + (line.w - 1) * i / (COLUMNS - 1)
+        let is_paper = apart(shade_at(p, at, y - way * BESIDE), paper) < CHANGE
+        let is_over = apart(shade_at(p, at, y + way * BESIDE), paper) >= CHANGE && apart(shade_at(p, at, y + way * BEYOND), paper) >= CHANGE
+        if !is_paper || !is_over { misses += 1 }
+    }
+    misses * 8 <= COLUMNS
+}
+
+priv fn end_of(p: Picture, room: Room, line: Area, way: i64) -> Option<i64> {
+    for side in [1i64, -1] {
+        let x = if side > 0 { room.from } else { room.to }
+        if x < BEYOND || x + BEYOND >= p.width { continue }
+        let paper = shade_at(p, x + side * BESIDE, line.middle().y)
+        let last = if way < 0 { line.y } else { line.bottom() }
+        let y = last
+        while y >= 0 && y < p.height && (y - last).abs() * 8 <= line.h {
+            if is_edge(p, x, y, side, paper) { last = y }
+            y += way
+        }
+        for far in 0..line.h * 2 { if is_end(p, x, last + way * far, way, line, paper) { return .Some(last + way * far) } }
+    }
+    .None
+}
+
+pub struct Rooms {
+    pub lines: Vec<Line>
+    pub doubts: Vec<Area>
+}
+
+pub fn Rooms.doubt(mut r: Rooms, a: Area) {
+    if a.w * 2 < a.h { return }
+    for d in mut r.doubts {
+        if overlap(d.x, d.right(), a.x, a.right()) * 2 > std.num.min(d.w, a.w) && (a.y - d.bottom()).abs() < a.h * 2 {
+            d = d.joined(a)
+            return
+        }
+    }
+    r.doubts.push(a)
+}
+
+pub fn Picture.rooms(p: Picture, lines: [Line]) -> Rooms {
+    let out = Rooms { lines: [], doubts: [] }
+    for line in lines {
+        let a = line.area.clipped(p.bounds())
+        if a.is_empty() {
+            out.lines.push(line.clone())
+            continue
+        }
+        let rooms: Vec<Room> = [Room { from: 0, to: p.width, ..ANYWHERE }]
+        for x in walls_near(p, a) {
+            let last = rooms.len() - 1
+            if x <= a.x + BESIDE { rooms[0].from = x } else if x >= a.right() - BESIDE {
+                rooms[last].to = x
+                break
+            } else {
+                rooms[last].to = x
+                rooms.push(Room { from: x, to: p.width, ..ANYWHERE })
+            }
+        }
+        for room in rooms {
+            let words = [w.clone() for w in line.words if w.area.middle().x >= room.from && w.area.middle().x < room.to]
+            if !words.is_empty() {
+                let part = Line.from_words(move words)
+                let top = end_of(p, room, part.area, -1) ?? room.top
+                let bottom = end_of(p, room, part.area, 1) ?? room.bottom
+                out.lines.push(Line { room: Room { top, bottom, ..room }, ..part })
+            }
+            if rooms.len() < 2 { continue }
+            let from = std.num.max(room.from + BESIDE * 2, a.x - a.h / 4)
+            let to = std.num.min(room.to - BESIDE * 2, a.right() + a.h / 4)
+            out.doubt(Area { x: from, y: a.y - a.h / 4, w: to - from, h: a.h * 3 / 2 }.clipped(p.bounds()))
+        }
+    }
+    out
+}
+
+pub fn Rooms.whole(r: Rooms, p: Picture, doubt: Area) -> Area {
+    let out = doubt
+    for line in r.lines { if !line.area.clipped(doubt).is_empty() && doubt.y <= line.area.middle().y && line.area.middle().y < doubt.bottom() { out = out.joined(line.area) } }
+    out.clipped(p.bounds())
+}
+
+pub fn Rooms.doubt_new(mut r: Rooms, known: [Line]) {
+    for line in r.lines.clone() {
+        let is_known = false
+        for k in known { if same_row(k.area, line.area) && overlap(k.area.x, k.area.right(), line.area.x, line.area.right()) > 0 { is_known = true } }
+        if is_known { continue }
+        let a = line.area
+        let from = std.num.max(line.room.from + BESIDE * 2, a.x - a.h * REACH)
+        let to = std.num.min(line.room.to - BESIDE * 2, a.right() + a.h * REACH)
+        r.doubt(Area { x: from, y: a.y - a.h / 4, w: to - from, h: a.h * 3 / 2 })
+    }
+}
+
+pub fn Rooms.doubt_cards(mut r: Rooms, p: Picture) {
+    for b in blocks_of(r.lines) {
+        let room = room_of(b)
+        if b.lines.len() < 2 || room.from <= 0 && room.to >= p.width { continue }
+        let pad = b.lines[0].area.h / 2
+        let from = std.num.max(room.from + BESIDE * 2, b.area.x - pad)
+        let to = std.num.min(room.to - BESIDE * 2, b.area.right() + pad)
+        r.doubts.push(Area { x: from, y: b.area.y - pad, w: to - from, h: b.area.h + pad * 2 }.clipped(p.bounds()))
+    }
+}
+
+priv fn letters_in(lines: [Line]) -> i64 {
+    let n: i64 = 0
+    for line in lines { for w in line.words { n += char_count(w.text) } }
+    n
+}
+
+pub fn second_look(lines: [Line], at: Area, seen: [Line]) -> Vec<Line> {
+    if letters_in(seen) * 10 < letters_in([line.clone() for line in lines if at.contains(line.area.middle())]) * 8 { return [line.clone() for line in lines] }
+    let out = [line.clone() for line in lines if !at.contains(line.area.middle())]
+    for line in seen {
+        let words = [Word { text: w.text.clone(), area: Area { x: w.area.x + at.x, y: w.area.y + at.y, ..w.area } } for w in line.words]
+        out.push(Line { room: line.room, ..Line.from_words(move words) })
+    }
+    out
+}
+
+pub fn compared(mut lines: Vec<Line>, mut second: Vec<Line>, at: Area, seen: [Line]) {
+    let placed = second_look([], at, seen)
+    let before = [line.clone() for line in lines if at.contains(line.area.middle())]
+    if letters_in(placed) * 20 > letters_in(before) * 21 {
+        lines = second_look(lines, at, seen)
+        for line in before { second.push(line.clone()) }
+        return
+    }
+    for line in placed { second.push(line.clone()) }
+}

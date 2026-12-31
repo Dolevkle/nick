@@ -1,0 +1,5 @@
+Package {
+    name: "gate"
+    entry: "gate.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+}

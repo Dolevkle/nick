@@ -1,0 +1,97 @@
+namespace nick
+
+pub struct Cell {
+    pub text: str
+    pub row: u64
+    pub column: u64
+    pub row_span: u64 = 1
+    pub column_span: u64 = 1
+    pub area: Area = Area { x: 0, y: 0, w: 0, h: 0 }
+}
+
+@derive(Eq, Show)
+pub struct Table {
+    priv rows: Vec<Vec<str>>
+}
+
+pub const MAX_TABLE_SIDE: u64 = 4096
+
+pub fn Table.from_cells(cells: [Cell]) -> Table {
+    let height: u64 = 0
+    let width: u64 = 0
+    for c in cells {
+        if c.row >= MAX_TABLE_SIDE || c.column >= MAX_TABLE_SIDE { continue }
+        height = std.num.max(height, std.num.min(c.row.saturating_add(c.row_span), MAX_TABLE_SIDE))
+        width = std.num.max(width, std.num.min(c.column.saturating_add(c.column_span), MAX_TABLE_SIDE))
+    }
+    let rows: Vec<Vec<str>> = []
+    for _ in 0..height { rows.push(Vec.filled<str>(width, "")) }
+    for c in cells {
+        if c.row >= height || c.column >= width { continue }
+        if !rows[c.row][c.column].is_empty() { rows[c.row][c.column].push(" ") }
+        rows[c.row][c.column].push(c.text)
+    }
+    Table { rows }
+}
+
+pub fn Table.from_rows(move rows: Vec<Vec<str>>) -> Table { Table { rows } }
+
+pub fn Table.rows(t: Table) -> [Vec<str>] { t.rows.view_of() }
+
+pub fn Table.to_tsv(t: Table) -> str {
+    let out = std.bytes.Bytes.new()
+    for row in t.rows {
+        for i in 0..row.len() {
+            if i > 0 { out.push_byte('\t') }
+            push_field(mut out, row[i])
+        }
+        out.push_byte('\n')
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn push_field(mut out: std.bytes.Bytes, text: str) {
+    let bytes: [u8] = text
+    let plain = true
+    for b in bytes { if b == '\t' || b == '"' || b == '\n' || b == '\r' { plain = false } }
+    if plain {
+        out.push_str(text)
+        return
+    }
+    out.push_byte('"')
+    for b in bytes {
+        if b == '"' { out.push_byte('"') }
+        out.push_byte(b)
+    }
+    out.push_byte('"')
+}
+
+pub fn Table.to_html(t: Table) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<table>")
+    for row in t.rows {
+        out.push_str("<tr>")
+        for cell in row {
+            out.push_str("<td>")
+            push_escaped(mut out, cell)
+            out.push_str("</td>")
+        }
+        out.push_str("</tr>")
+    }
+    out.push_str("</table>")
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn push_escaped(mut out: std.bytes.Bytes, text: str) {
+    let bytes: [u8] = text
+    for b in bytes {
+        match b {
+            '&' => out.push_str("&amp;")
+            '<' => out.push_str("&lt;")
+            '>' => out.push_str("&gt;")
+            '"' => out.push_str("&quot;")
+            '\n' => out.push_str("<br>")
+            _ => out.push_byte(b)
+        }
+    }
+}

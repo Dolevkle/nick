@@ -1,0 +1,258 @@
+namespace gate
+
+@derive(Copy, Eq, Show)
+pub enum Rule {
+    TrailingSemicolon
+    BareItem
+    InlineTest
+    UnsafeService
+    WildcardArm
+    RetiredForm
+    LeftoverDebug
+    GetterPrefix
+    Comment
+    GrabBagFile
+    HostInCore
+    ForeignCall
+    ForeignSource
+    NetworkUse
+    FrameToDisk
+    AppText
+    LongAgentGuide
+    LineReference
+    BrokenLink
+    MissingFile
+    VersionDrift
+    UnknownKind
+    Silenced
+}
+
+pub struct Finding {
+    pub rule: Rule
+    pub path: str
+    pub line: u64
+    pub fix: str
+}
+
+pub const MAX_AGENT_GUIDE_BYTES: u64 = 8192
+
+pub const NATIVE_DIR: str = "nick/mac/native/"
+priv const LIVE_TEST_DIR: str = "tools/live/"
+
+pub fn Finding.text(f: Finding) -> str {
+    "${f.path}:${f.line}: ${f.rule}: ${f.fix}"
+}
+
+pub fn scan_text(path: str, text: str) -> Vec<Finding> {
+    let .Some(grammar) = grammar_of(path) else {
+        return [Finding { rule: .UnknownKind, path: path.clone(), line: 0, fix: "teach `grammar_of` this kind of file, so the scan can read it" }]
+    }
+    let source = Source.from_text(text, grammar)
+    let found = source.refused_remarks(path)
+    let more: Vec<Finding> = match grammar {
+        .Blood => scan_blood(path, source.code)
+        .C | .Swift => scan_native(path, source.code)
+        .Json => scan_settings(path, text)
+        .Shell | .Python | .Script | .Yaml | .Markup | .Prose => []
+    }
+    for f in more { found.push(f.clone()) }
+    if grammar == .C || grammar == .Swift { for f in scan_asked(path, text) { found.push(f.clone()) } }
+    found
+}
+
+priv fn scan_settings(path: str, text: str) -> Vec<Finding> {
+    if !text.contains("\"allow\"") { return [] }
+    [Finding { rule: .Silenced, path: path.clone(), line: 0, fix: "fix the code; do not switch a lint off" }]
+}
+
+priv const ITEM_WORDS: [str; 9] =
+    ["fn ", "struct ", "enum ", "const ", "trait ", "service ", "layer ", "type ", "extern service "]
+
+priv fn after_attributes(code: str) -> str {
+    let rest = code.clone()
+    while rest.starts_with("@") {
+        let close = rest.find(") ") ?? rest.len()
+        if close + 2 > rest.len() { return "" }
+        rest = rest[close + 2..].clone()
+    }
+    rest
+}
+
+priv fn is_bare_item(code: str) -> bool {
+    let item = after_attributes(code)
+    for word in ITEM_WORDS { if item.starts_with(word) { return true } }
+    item.starts_with("linear struct ") || item.starts_with("linear enum ")
+}
+
+priv const RETIRED: [(str, str); 6] = [
+    ("let mut ", "write plain `let`; locals are already mutable"),
+    ("Option.Some {", "write `.Some(x)`"),
+    ("Option.None", "write `.None`"),
+    ("Result.Ok {", "write `.Ok(x)`"),
+    (" region {", "write `provide { std.mem.Arena } { .. }`"),
+    ("(|", "write a brace closure: `{ x => .. }`"),
+]
+
+priv fn indent_of(code: str) -> u64 { code.len() - code.trim().len() }
+
+priv fn is_variant_arm(code: str) -> bool { code.trim().starts_with(".") && code.contains("=>") }
+
+priv fn is_core(path: str) -> bool { path.starts_with("nick/") && !path.starts_with("nick/mac/") }
+
+pub fn is_test_path(path: str) -> bool { path.ends_with("_tests.blood") }
+
+priv fn scan_blood(path: str, text: str) -> Vec<Finding> {
+    let found: Vec<Finding> = []
+    let at = path.clone()
+    if is_grab_bag(path) {
+        found.push(Finding { rule: .GrabBagFile, path: at.clone(), line: 0, fix: "name the file after what it holds" })
+    }
+    let in_tests = is_test_path(path)
+    let variant_indent: Option<u64> = .None
+    let number: u64 = 0
+    for code in text.lines() {
+        number += 1
+        let body = code.trim()
+        if body.is_empty() { continue }
+        if body.ends_with(";") {
+            found.push(Finding { rule: .TrailingSemicolon, path: at.clone(), line: number, fix: "drop the `;`" })
+        }
+        if is_bare_item(code) {
+            found.push(Finding { rule: .BareItem, path: at.clone(), line: number, fix: "write `pub` or `priv`" })
+        }
+        if code.starts_with("test ") && !in_tests {
+            found.push(Finding { rule: .InlineTest, path: at.clone(), line: number, fix: "move the test to a sibling `*_tests.blood`" })
+        }
+        if body.contains("std.Unsafe") {
+            found.push(Finding { rule: .UnsafeService, path: at.clone(), line: number, fix: "pass slices or handles through `extern service`" })
+        }
+        if is_core(path) && !in_tests && (body.contains("std.sys.") || body.contains("std.os.") || body.contains("std.perf.")) {
+            found.push(Finding { rule: .HostInCore, path: at.clone(), line: number, fix: "take the value as a parameter; `caps: []` does not stop a `needs`" })
+        }
+        if body.contains("extern service") && !path.starts_with("nick/mac/") {
+            found.push(Finding { rule: .ForeignCall, path: at.clone(), line: number, fix: "declare foreign functions in `nick/mac`" })
+        }
+        if body.contains("dbg(") && !in_tests {
+            found.push(Finding { rule: .LeftoverDebug, path: at.clone(), line: number, fix: "remove `dbg`" })
+        }
+        let name = body.split("(")[0].clone()
+        if name.contains("fn ") && (name.contains(" get_") || name.contains(".get_")) {
+            found.push(Finding { rule: .GetterPrefix, path: at.clone(), line: number, fix: "name a getter with a bare noun" })
+        }
+        for form in RETIRED {
+            if code.contains(form.0) {
+                found.push(Finding { rule: .RetiredForm, path: at.clone(), line: number, fix: form.1.clone() })
+            }
+        }
+        if is_variant_arm(code) { variant_indent = .Some(indent_of(code)) }
+        if body.starts_with("_ =>") && !in_tests && variant_indent == .Some(indent_of(code)) {
+            found.push(Finding { rule: .WildcardArm, path: at.clone(), line: number, fix: "name every variant" })
+        }
+        if body.starts_with("}") { variant_indent = .None }
+    }
+    found
+}
+
+priv const GRAB_BAGS: [str; 5] = ["util", "utils", "misc", "helpers", "common"]
+
+priv fn is_grab_bag(path: str) -> bool {
+    let parts = path.replace(".blood", "").split("/")
+    for part in parts { for name in GRAB_BAGS { if part == name { return true } } }
+    false
+}
+
+priv const NETWORK: [str; 6] =
+    ["URLSession", "NSURLConnection", "nw_connection", "CFSocket", "import Network", "getaddrinfo"]
+
+priv const SILENCERS: [str; 5] = ["#pragma clang", "#pragma GCC", "#pragma mark", "#if 0", "@unchecked"]
+
+priv const DISK: [str; 6] =
+    ["writeToFile", "writeToURL", "write(to:", "CGImageDestinationCreateWithURL", "fopen(", "NSFileManager"]
+
+priv const APP_TEXT: [str; 8] =
+    ["AXValue\"", "kAXValueAttribute", "AXTitle", "AXDescription", "AXSelectedText", "AXHelp", "AXPlaceholder", "StringForRange"]
+
+priv fn scan_native(path: str, text: str) -> Vec<Finding> {
+    let found: Vec<Finding> = []
+    if !path.starts_with(NATIVE_DIR) && !path.starts_with(LIVE_TEST_DIR) {
+        found.push(Finding { rule: .ForeignSource, path: path.clone(), line: 0, fix: "native code lives in $NATIVE_DIR, or in $LIVE_TEST_DIR for the live test" })
+    }
+    let number: u64 = 0
+    for code in text.lines() {
+        number += 1
+        for word in NETWORK {
+            if code.contains(word) {
+                found.push(Finding { rule: .NetworkUse, path: path.clone(), line: number, fix: "screen content must not leave the Mac" })
+            }
+        }
+        for word in SILENCERS {
+            if code.contains(word) {
+                found.push(Finding { rule: .Silenced, path: path.clone(), line: number, fix: "fix what the compiler points at, or delete the dead code" })
+            }
+        }
+        for word in DISK {
+            if code.contains(word) {
+                found.push(Finding { rule: .FrameToDisk, path: path.clone(), line: number, fix: "keep frozen frames in memory" })
+            }
+        }
+    }
+    found
+}
+
+priv fn scan_asked(path: str, text: str) -> Vec<Finding> {
+    let found: Vec<Finding> = []
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        for word in APP_TEXT {
+            if line.contains(word) {
+                found.push(Finding { rule: .AppText, path: path.clone(), line: number, fix: "ask apps for roles and boxes, and read words from the picture" })
+            }
+        }
+    }
+    found
+}
+
+priv fn links_in(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let rest = line.clone()
+    while rest.contains("](") {
+        let open = (rest.find("](") ?? 0) + 2
+        let tail = rest[open..].clone()
+        let close = tail.find(")") ?? tail.len()
+        out.push(tail[..close].clone())
+        rest = tail[close..].clone()
+    }
+    out
+}
+
+pub fn scan_guide(path: str, text: str, exists: str -> bool) -> Vec<Finding> {
+    let found: Vec<Finding> = []
+    if text.len() > MAX_AGENT_GUIDE_BYTES {
+        found.push(Finding { rule: .LongAgentGuide, path: path.clone(), line: 0, fix: "keep it under $MAX_AGENT_GUIDE_BYTES bytes" })
+    }
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        if has_line_reference(line) {
+            found.push(Finding { rule: .LineReference, path: path.clone(), line: number, fix: "name the symbol; line numbers go stale" })
+        }
+        for link in links_in(line) {
+            if link.starts_with("https://") || link.starts_with("#") { continue }
+            if !exists(link) {
+                found.push(Finding { rule: .BrokenLink, path: path.clone(), line: number, fix: "no file at `$link`" })
+            }
+        }
+    }
+    found
+}
+
+priv fn has_line_reference(line: str) -> bool {
+    let bytes: [u8] = line
+    for mark in [".blood:", ".m:", ".swift:", ".md:"] {
+        let at = line.find(mark) ?? line.len()
+        let digit = at + mark.len()
+        if digit < bytes.len() && bytes[digit] >= '0' && bytes[digit] <= '9' { return true }
+    }
+    false
+}

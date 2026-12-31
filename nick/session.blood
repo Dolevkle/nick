@@ -1,0 +1,133 @@
+namespace nick
+
+@derive(Copy, Eq, Show)
+pub enum Search { Nothing, Words, Everything }
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    Idle
+    Capturing { asked: bool }
+    Frozen { search: Search, asked: bool }
+    Dragging
+}
+
+@derive(Copy, Eq, Show)
+pub struct Session {
+    pub phase: Phase = .Idle
+    pub turn: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    KeyDown
+    Escaped
+    Captured { turn: u64 }
+    CaptureFailed { turn: u64 }
+    Searched { turn: u64 }
+    Settled { turn: u64 }
+    Picked { found: bool }
+    Pulled
+    DragEnded
+    Interrupted
+    Checked { button: bool, typing: bool, still_ms: f64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Command {
+    Cover
+    Capture { turn: u64 }
+    Show { turn: u64 }
+    Copy
+    Wait
+    Retry
+    Miss
+    Lift
+    Uncover
+    Forget { turn: u64 }
+    LetGo
+}
+
+pub const LONGEST_REST_MS: f64 = 60000.0
+
+pub fn Session.step(mut s: Session, event: Event, mut out: Vec<Command>) {
+    match event {
+        .KeyDown => s.press(mut out)
+        .Escaped | .Interrupted => s.leave(mut out)
+        .Captured { turn } => {
+            if s.phase is .Capturing { asked } && turn == s.turn {
+                s.phase = .Frozen { search: .Nothing, asked }
+                out.push(.Show { turn })
+            } else { out.push(.Forget { turn }) }
+        }
+        .CaptureFailed { turn } => { if s.phase is .Capturing { .. } && turn == s.turn { s.leave(mut out) } }
+        .Searched { turn } => { if turn == s.turn && s.phase is .Frozen { search: .Nothing, asked } { s.learn(.Words, asked, mut out) } }
+        .Settled { turn } => { if turn == s.turn && s.phase is .Frozen { search: .Words, asked } { s.learn(.Everything, asked, mut out) } }
+        .Picked { found } => s.pick(found, mut out)
+        .Pulled => {
+            if s.phase is .Frozen { search, .. } && search != .Nothing {
+                out.push(.Lift)
+                s.leave(mut out)
+                s.phase = .Dragging
+            }
+        }
+        .DragEnded => s.drop_piece(mut out)
+        .Checked { button, typing, still_ms } => {
+            if typing || still_ms >= LONGEST_REST_MS { s.leave(mut out) }
+            if !button { s.drop_piece(mut out) }
+        }
+    }
+}
+
+pub fn Session.is_covering(s: Session) -> bool {
+    match s.phase {
+        .Capturing { .. } | .Frozen { .. } => true
+        .Idle | .Dragging => false
+    }
+}
+
+priv fn Session.press(mut s: Session, mut out: Vec<Command>) {
+    match s.phase {
+        .Idle => {
+            s.turn += 1
+            s.phase = .Capturing { asked: false }
+            out.push(.Cover)
+            out.push(.Capture { turn: s.turn })
+        }
+        .Capturing { .. } | .Frozen { .. } => s.leave(mut out)
+        .Dragging => {}
+    }
+}
+
+priv fn Session.pick(mut s: Session, found: bool, mut out: Vec<Command>) {
+    match s.phase {
+        .Capturing { .. } => {
+            s.phase = .Capturing { asked: true }
+            out.push(.Wait)
+        }
+        .Frozen { search, .. } => {
+            let is_early = search == .Nothing || (search == .Words && !found)
+            s.phase = .Frozen { search, asked: is_early }
+            out.push(if is_early { .Wait } else if found { .Copy } else { .Miss })
+        }
+        .Idle | .Dragging => {}
+    }
+}
+
+priv fn Session.learn(mut s: Session, search: Search, asked: bool, mut out: Vec<Command>) {
+    s.phase = .Frozen { search, asked: false }
+    if asked { out.push(.Retry) }
+}
+
+priv fn Session.leave(mut s: Session, mut out: Vec<Command>) {
+    if !s.is_covering() { return }
+    out.push(.Uncover)
+    out.push(.Forget { turn: s.turn })
+    s.phase = .Idle
+}
+
+priv fn Session.drop_piece(mut s: Session, mut out: Vec<Command>) {
+    if s.phase is .Dragging {
+        out.push(.LetGo)
+        s.phase = .Idle
+    }
+}

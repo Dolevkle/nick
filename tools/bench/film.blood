@@ -1,0 +1,72 @@
+namespace bench
+
+priv struct Beat {
+    x: f64
+    y: f64
+    ms: f64
+    act: str
+}
+
+priv fn beat_from(text: str) -> Beat fails { std.Malformed } {
+    let parts = text.split(",")
+    Beat { x: std.num.parse_f64(parts[0])?, y: std.num.parse_f64(parts[1])?, ms: std.num.parse_f64(parts[2])?, act: if parts.len() > 3 { parts[3].clone() } else { "" } }
+}
+
+priv fn happening(kind: nick.mac.Kind, x: f64, y: f64) -> nick.mac.Happening {
+    nick.mac.Happening { kind: kind.number(), x, y, turn: 1, ..nick.mac.Happening.blank() }
+}
+
+priv fn wait_until_read(mut desk: nick.mac.Desk, post: nick.mac.Post) needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    let e = nick.mac.Happening.blank()
+    let pages: u64 = 0
+    let has_objects = false
+    while pages < 2 || !has_objects {
+        nick.mac.Mac.next(mut e)
+        desk.handle(e, post)?
+        post.read_waiting()
+        if e.named() == .Some(.PageFound) { pages += 1 }
+        if e.named() == .Some(.ObjectsFound) { has_objects = true }
+    }
+}
+
+priv fn film(args: [str]) needs { nick.mac.Mac, std.sys.Stdio, std.sys.Fs, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    assert nick.mac.Mac.open_still(std.ffi.CStr.from_str(args[0])?, std.num.parse_f64(args[1])?)
+    let desk = nick.mac.Desk.new("/tmp", .None)
+    let post = nick.mac.Post.new()
+    defer nick.mac.Post.close(move post)
+    let beats: Vec<Beat> = []
+    for text in args[3..] { if text.contains(",") { beats.push(beat_from(text)?) } }
+    let at = (beats[0].x, beats[0].y)
+    desk.handle(happening(.KeyDown, at.0, at.1), post)?
+    wait_until_read(mut desk, post)?
+    let fd = std.sys.Fs.open(args[2], std.sys.OpenHow.Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let frame: Vec<u8> = []
+    let nothing: Vec<u8> = []
+    let slowest: u64 = 0
+    for b in beats {
+        if b.act == "smaller" || b.act == "larger" {
+            let turned = happening(.Sized, at.0, at.1)
+            turned.button = if b.act == "smaller" { 1 } else { 2 }
+            desk.handle(turned, post)?
+        }
+        if b.act == "click" { desk.handle(happening(.Clicked, at.0, at.1), post)? }
+        if b.act == "pull" { desk.handle(happening(.Pulled, at.0, at.1), post)? }
+        if b.act == "drop" { desk.handle(happening(.DragEnded, at.0, at.1), post)? }
+        let steps = (b.ms * 60.0 / 1000.0).to_u64()
+        for i in 1..steps + 1 {
+            let t = i.to_f64() / steps.to_f64()
+            let ease = t * t * (3.0 - 2.0 * t)
+            let tick = happening(.Ticked, at.0 + (b.x - at.0) * ease, at.1 + (b.y - at.1) * ease)
+            tick.ms = 1000.0 / 60.0
+            let from = std.perf.now_ns()
+            desk.handle(tick, post)?
+            slowest = std.num.max(slowest, std.perf.now_ns() - from)
+            if frame.is_empty() { frame = Vec.filled<u8>(nick.mac.Mac.film(mut nothing), 0) }
+            let _ = nick.mac.Mac.film(mut frame)
+            std.sys.Fs.write_all(fd, frame)?
+        }
+        at = (b.x, b.y)
+    }
+    std.sys.Stdio.write_out("slowest step and draw ${slowest / 1000} us, slowest GPU ${nick.mac.Mac.slowest_gpu_ms()} ms\n")?
+}

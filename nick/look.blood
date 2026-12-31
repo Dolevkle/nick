@@ -1,0 +1,158 @@
+namespace nick
+
+priv const FAR_INK: i64 = 45
+priv const FAR_STEM: i64 = 128
+priv const FAR_SIZE: i64 = 125
+priv const SHORT_TEXT: u64 = 8
+
+@derive(Copy)
+priv struct Look {
+    ink: Shade
+    stem: i64
+    tall: i64
+    home: Option<u64>
+}
+
+priv fn paper_around(p: Picture, a: Area) -> Shade {
+    let left = std.num.max(a.x - 1, 0)
+    let right = std.num.min(a.right(), p.width - 1)
+    let top = std.num.max(a.y - 1, 0)
+    let bottom = std.num.min(a.bottom(), p.height - 1)
+    let near = [shade_at(p, left, top), shade_at(p, right, top), shade_at(p, left, bottom), shade_at(p, right, bottom), shade_at(p, (left + right) / 2, top)]
+    let best = near[0]
+    let most: u64 = 0
+    for s in near {
+        let same: u64 = 0
+        for other in near { if apart(s, other) < CHANGE { same += 1 } }
+        if same > most {
+            best = s
+            most = same
+        }
+    }
+    best
+}
+
+priv fn look_of(p: Picture, word: Area) -> Look {
+    let area = word.clipped(p.bounds())
+    if area.is_empty() { return Look { ink: Shade { r: 0, g: 0, b: 0 }, stem: 0, tall: word.h, home: .None } }
+    let paper = paper_around(p, area)
+    let far: i64 = 0
+    for y in area.y..area.bottom() { for x in area.x..area.right() { far = std.num.max(far, apart(shade_at(p, x, y), paper)) } }
+    let sum = Shade { r: 0, g: 0, b: 0 }
+    let dark: i64 = 0
+    let cover: i64 = 0
+    let stems: i64 = 0
+    for y in area.y..area.bottom() {
+        let is_in = false
+        for x in area.x..area.right() {
+            let s = shade_at(p, x, y)
+            let d = apart(s, paper)
+            cover += d
+            if d * 2 >= far && !is_in { stems += 1 }
+            is_in = d * 2 >= far
+            if d * 10 < far * 8 { continue }
+            sum = Shade { r: sum.r + s.r, g: sum.g + s.g, b: sum.b + s.b }
+            dark += 1
+        }
+    }
+    let n = std.num.max(dark, 1)
+    Look { ink: Shade { r: sum.r / n, g: sum.g / n, b: sum.b / n }, stem: cover * 100 / std.num.max(far * std.num.max(stems, 1), 1), tall: word.h, home: .None }
+}
+
+priv fn Look.joined(all: [Look]) -> Look {
+    let inks = [l.ink for l in all]
+    let stems = [l.stem for l in all]
+    let tall = [l.tall for l in all]
+    inks.sort_by { a, b => (a.r + a.g + a.b).cmp(b.r + b.g + b.b) }
+    stems.sort_by { a, b => a.cmp(b) }
+    tall.sort_by { a, b => a.cmp(b) }
+    let home = all[0].home
+    for l in all { if l.home != home { home = .None } }
+    Look { ink: inks[all.len() / 2], stem: stems[all.len() / 2], tall: tall[all.len() / 2], home }
+}
+
+priv fn Look.is_unlike(a: Look, b: Look) -> bool {
+    if a.home is .Some(x) && b.home is .Some(y) && x != y { return true }
+    apart(a.ink, b.ink) >= FAR_INK
+}
+
+priv fn Look.is_heavier(a: Look, b: Look) -> bool {
+    std.num.max(a.stem, b.stem) * 100 >= std.num.min(a.stem, b.stem) * FAR_STEM || std.num.max(a.tall, b.tall) * 100 >= std.num.min(a.tall, b.tall) * FAR_SIZE
+}
+
+priv fn homes(areas: [Area], at: Pixel) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..areas.len() {
+        if !areas[i].contains(at) || best is .Some(k) && areas[k].size() <= areas[i].size() { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+priv fn split_rows(l: Layout, looks: [Look], run: Run) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let from = run.from
+    let row = run.from
+    let above: Option<Look> = .None
+    while row < run.to {
+        let end = row
+        while end < run.to && l.words[end].row == l.words[row].row { end += 1 }
+        let here = Look.joined(looks[row..end])
+        if above is .Some(a) && (a.is_unlike(here) || (a.home.is_none() || a.home != here.home) && a.is_heavier(here)) {
+            out.push(Run { from, to: row })
+            from = row
+        }
+        above = .Some(here)
+        row = end
+    }
+    out.push(Run { from, to: run.to })
+    out
+}
+
+priv fn is_sign(l: Layout, i: u64) -> bool {
+    let text = l.text[l.words[i].from..l.words[i].to]
+    for sign in ["$", "€", "£", "₪"] { if text.contains(sign) { return false } }
+    for c in text.chars() { if c >= '\u{2E80}' && c <= '\u{D7FF}' { return false } }
+    !is_wordy(text)
+}
+
+priv fn split_row(l: Layout, looks: [Look], run: Run) -> Vec<Run> {
+    if run.to - run.from > SHORT_TEXT && l.words[run.from].row != l.words[run.to - 1].row { return [run] }
+    let out: Vec<Run> = []
+    let from = run.from
+    for i in run.from + 1..run.to {
+        let is_sign_apart = i == run.from + 1 && is_sign(l, i - 1) || i + 1 == run.to && is_sign(l, i)
+        if l.words[i].row != l.words[i - 1].row || !(is_sign_apart || looks[i - 1].is_unlike(looks[i])) { continue }
+        out.push(Run { from, to: i })
+        from = i
+    }
+    out.push(Run { from, to: run.to })
+    out
+}
+
+pub fn Page.passages(page: Page, p: Picture, nodes: [Node]) -> Vec<Area> {
+    let told = [n.area for n in nodes if n.role == .Text]
+    let out: Vec<Area> = []
+    let heard: Vec<bool> = [false for _ in told]
+    let all = [b.clone() for b in page.blocks]
+    for b in page.tabled { all.push(b.clone()) }
+    for b in all {
+        let l = b.layout()
+        if l.words.is_empty() { continue }
+        if l.is_code {
+            for whole in l.paragraphs() { out.push(run_area(l.words, whole)) }
+            continue
+        }
+        let looks: Vec<Look> = []
+        for w in l.words {
+            let home = homes(told, w.area.middle())
+            if home is .Some(i) { heard[i] = true }
+            looks.push(Look { home, ..look_of(p, w.area) })
+        }
+        for whole in l.paragraphs() {
+            for rows in split_rows(l, looks, whole) { for run in split_row(l, looks, rows) { out.push(run_area(l.words, run)) } }
+        }
+    }
+    for i in 0..told.len() { if !heard[i] { out.push(told[i]) } }
+    out
+}

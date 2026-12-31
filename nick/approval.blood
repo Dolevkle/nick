@@ -1,0 +1,26 @@
+namespace nick
+
+@derive(Copy, Eq, Show)
+pub enum ApprovalStep {
+    Nothing
+    ClearAndAsk
+    Ask
+    OpenAgain
+}
+
+@derive(Copy, Show)
+pub struct Approval {
+    pub is_seen_now: bool
+    pub is_seen_afresh: bool
+    pub is_same_nick: bool
+    pub is_on_its_own: bool
+    pub has_asked: bool
+    pub was_reopened: bool
+}
+
+pub fn Approval.step(a: Approval) -> ApprovalStep {
+    if a.is_seen_now { return .Nothing }
+    if a.is_seen_afresh { return if a.was_reopened { .Nothing } else { .OpenAgain } }
+    if a.has_asked { return .Nothing }
+    if !a.is_same_nick && a.is_on_its_own { .ClearAndAsk } else { .Ask }
+}

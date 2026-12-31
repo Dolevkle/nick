@@ -1,0 +1,69 @@
+namespace nick
+
+priv fn paint(mut p: Picture, a: Area, r: u8, g: u8, b: u8) {
+    for y in a.y..a.bottom() {
+        for x in a.x..a.right() {
+            let at = ((y * p.width + x) * 4).to_u64()
+            p.rgba[at] = r
+            p.rgba[at + 1] = g
+            p.rgba[at + 2] = b
+            p.rgba[at + 3] = 255
+        }
+    }
+}
+
+priv fn chart_on(paper: u8, in_card: bool) -> Picture {
+    let p = Picture.blank(900, 700)
+    paint(mut p, p.bounds(), paper, paper, paper)
+    if in_card { paint(mut p, Area { x: 170, y: 170, w: 470, h: 360 }, 255, 255, 255) }
+    paint(mut p, Area { x: 200, y: 200, w: 4, h: 300 }, 128, 128, 128)
+    paint(mut p, Area { x: 200, y: 500, w: 420, h: 4 }, 128, 128, 128)
+    for i in 0..5i64 { paint(mut p, Area { x: 230 + i * 80, y: 440 - i * 40, w: 50, h: 60 + i * 40 }, 60, 120, 220) }
+    p
+}
+
+priv fn alpha_at(f: Figure, x: i64, y: i64) -> u8 { f.alpha[((y - f.area.y) * f.area.w + x - f.area.x).to_u64()] }
+
+test "a chart is cut out of the page or of a card on it, with nothing behind the bars" {
+    for case in [(255u8, false), (30, false), (209, true)] {
+        let found = figures_in(chart_on(case.0, case.1), [])
+        assert found.len() == 1
+        let f = found[0]
+        assert f.area.contains(Pixel { x: 201, y: 210 }) && f.area.contains(Pixel { x: 600, y: 501 })
+        assert alpha_at(f, 250, 480) == 255
+        assert alpha_at(f, 300, 250) == 0
+    }
+}
+
+test "a page of plain text holds no figure" {
+    let p = Picture.blank(900, 700)
+    paint(mut p, p.bounds(), 255, 255, 255)
+    let text: Vec<Area> = []
+    for i in 0..12i64 {
+        for k in 0..30i64 { paint(mut p, Area { x: 80 + k * 20, y: 80 + i * 34, w: 12, h: 20 }, 20, 20, 20) }
+        text.push(Area { x: 78, y: 78 + i * 34, w: 610, h: 24 })
+    }
+    assert figures_in(p, text).is_empty()
+}
+
+test "tight text whose boxes are a little short is still text" {
+    let p = Picture.blank(900, 700)
+    paint(mut p, p.bounds(), 255, 255, 255)
+    let text: Vec<Area> = []
+    for i in 0..12i64 {
+        for k in 0..30i64 { paint(mut p, Area { x: 80 + k * 16, y: 80 + i * 24, w: 13, h: 20 }, 20, 20, 20) }
+        text.push(Area { x: 78, y: 78 + i * 24, w: 400, h: 24 })
+    }
+    assert figures_in(p, text).is_empty()
+}
+
+test "an edge pixel takes its color from the thing and not from the page behind it" {
+    let p = Picture.blank(8, 1)
+    for x in 0..8u64 {
+        let inside = x >= 4
+        p.rgba[x * 4] = if inside { 200 } else { 255 }
+        p.rgba[x * 4 + 3] = if inside { 255 } else if x == 3 { 120 } else { 0 }
+    }
+    p.clean_edges()
+    assert p.rgba[3 * 4] == 200
+}

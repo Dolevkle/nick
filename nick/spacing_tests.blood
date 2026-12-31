@@ -1,0 +1,64 @@
+namespace nick
+
+priv fn inked(marks: [Area]) -> Picture {
+    let p = Picture.blank(600, 60)
+    paint(mut p, p.bounds(), 255, 255, 255)
+    for m in marks { paint(mut p, m, 20, 20, 20) }
+    p
+}
+
+priv fn letters(x: i64, count: i64) -> Vec<Area> { [Area { x: x + i * 12, y: 20, w: 9, h: 20 } for i in 0..count] }
+
+priv fn spans(p: Picture, words: [(str, i64, i64)]) -> Vec<(i64, i64)> {
+    let line = Line.from_words([Word { text: w.0.clone(), area: Area { x: w.1, y: 20, w: w.2, h: 20 } } for w in words])
+    [(w.area.x, w.area.right()) for w in p.spaced([line])[0].words]
+}
+
+priv fn both(a: Vec<Area>, b: Vec<Area>) -> Vec<Area> {
+    let out = a.clone()
+    for m in b { out.push(m) }
+    out
+}
+
+test "a word box that runs into the space is pulled back to its last letter" {
+    let p = inked(both(letters(20, 5), letters(100, 6)))
+    assert spans(p, [("wound", 20, 72), ("closes", 94, 75)]) == [(20i64, 77i64), (100, 169)]
+}
+
+test "a word box that is too short grows over the rest of its word" {
+    let p = inked(both(letters(20, 6), letters(110, 5)))
+    assert spans(p, [("wounds", 20, 45), ("close", 110, 57)]) == [(20i64, 89i64), (110, 167)]
+}
+
+test "a word box never grows over an icon or a border after the space" {
+    let marks = both(letters(20, 5), letters(400, 5))
+    marks.push(Area { x: 120, y: 5, w: 3, h: 50 })
+    marks.push(Area { x: 330, y: 20, w: 20, h: 20 })
+    assert spans(inked(marks), [("wound", 20, 57), ("close", 400, 57)]) == [(20i64, 77i64), (400, 457)]
+}
+
+test "a thin gap between two letters is not taken for the space" {
+    let marks: Vec<Area> = [Area { x: 20 + i * 12, y: 20, w: 10, h: 20 } for i in 0..15i64]
+    assert spans(inked(marks), [("wounds", 20, 70), ("closes", 104, 70)]) == [(20i64, 90i64), (104, 174)]
+}
+
+test "a space inside two words read as one stays inside them" {
+    let p = inked(both(both(letters(20, 6), letters(110, 3)), letters(153, 6)))
+    assert spans(p, [("flexbox", 20, 123), ("closes", 153, 69)]) == [(20i64, 143i64), (153, 222)]
+}
+
+test "the boxes of code keep their width, since its spaces are counted from them" {
+    let p = inked(both(letters(20, 5), letters(100, 6)))
+    assert spans(p, [("wound();", 20, 72), ("closes();", 94, 81)]) == [(20i64, 92i64), (94, 175)]
+}
+
+test "a wide space inside the second word is not taken for the one before it" {
+    let p = inked(both(both(letters(20, 6), letters(101, 3)), letters(150, 12)))
+    assert spans(p, [("wounds", 20, 69), ("the closed doors", 101, 190)]) == [(20i64, 89i64), (101, 291)]
+}
+
+test "a word box never grows over an icon that stands closer to it than to the next word" {
+    let marks = both(letters(20, 6), letters(150, 5))
+    marks.push(Area { x: 100, y: 20, w: 20, h: 20 })
+    assert spans(inked(marks), [("wounds", 20, 69), ("close", 150, 57)]) == [(20i64, 89i64), (150, 207)]
+}

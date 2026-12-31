@@ -1,0 +1,273 @@
+namespace nick
+
+pub struct Word {
+    pub text: str
+    pub area: Area
+}
+
+@derive(Copy)
+pub struct Span {
+    pub from: i64
+    pub to: i64
+}
+
+@derive(Copy)
+pub struct Room {
+    pub from: i64
+    pub to: i64
+    pub top: i64
+    pub bottom: i64
+}
+
+pub struct Line {
+    pub words: Vec<Word>
+    pub area: Area
+    pub room: Room
+}
+
+pub struct Block {
+    pub lines: Vec<Line>
+    pub area: Area
+}
+
+pub struct Layout {
+    pub text: str
+    pub words: Vec<Placed>
+    pub is_code: bool
+}
+
+@derive(Copy)
+pub struct Placed {
+    pub row: u64
+    pub from: u64
+    pub to: u64
+    pub area: Area
+}
+
+pub fn Line.from_words(move words: Vec<Word>) -> Line {
+    let area = Area { x: 0, y: 0, w: 0, h: 0 }
+    for w in words { area = area.joined(w.area) }
+    Line { words, area, room: ANYWHERE }
+}
+
+priv const ANYWHERE: Room = Room { from: std.i64.MIN, to: std.i64.MAX, top: std.i64.MIN, bottom: std.i64.MAX }
+
+priv fn has_room(s: Room, a: Area, slack: i64) -> bool {
+    a.x + slack >= s.from && a.right() - slack <= s.to && a.y + slack >= s.top && a.bottom() - slack <= s.bottom
+}
+
+priv fn shared(a: Room, b: Room) -> Room {
+    Room { from: std.num.max(a.from, b.from), to: std.num.min(a.to, b.to), top: std.num.max(a.top, b.top), bottom: std.num.min(a.bottom, b.bottom) }
+}
+
+priv fn char_count(text: str) -> i64 {
+    let n: i64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+priv fn overlap(a_from: i64, a_to: i64, b_from: i64, b_to: i64) -> i64 {
+    std.num.min(a_to, b_to) - std.num.max(a_from, b_from)
+}
+
+priv fn same_row(a: Area, b: Area) -> bool {
+    overlap(a.y, a.bottom(), b.y, b.bottom()) * 2 > std.num.min(a.h, b.h)
+}
+
+priv fn belongs(a: Area, b: Area, a_box: Area, b_box: Area) -> bool {
+    let tall = std.num.max(a.h, b.h)
+    if std.num.min(a.h, b.h) * 9 < tall * 5 { return false }
+    if same_row(a, b) {
+        return std.num.max(b.x - a.right(), a.x - b.right()) < tall * 2
+    }
+    let gap = std.num.max(b.y - a.bottom(), a.y - b.bottom())
+    let reach: i64 = if (a_box.x - b_box.x).abs() * 3 < tall { 28 } else { 22 }
+    gap * 10 < tall * reach && overlap(a_box.x, a_box.right(), b_box.x, b_box.right()) > 0 - tall
+}
+
+pub fn blocks_of(lines: [Line]) -> Vec<Block> {
+    let group: Vec<u64> = [i for i in 0..lines.len()]
+    let boxes: Vec<Area> = [line.area for line in lines]
+    let rooms: Vec<Room> = [line.room for line in lines]
+    let joined = true
+    while joined {
+        joined = false
+        for i in 0..lines.len() {
+            for j in i + 1..lines.len() {
+                let to = std.num.min(group[i], group[j])
+                let from = std.num.max(group[i], group[j])
+                if to == from || !has_room(rooms[to], boxes[from], lines[i].area.h / 2) || !has_room(rooms[from], boxes[to], lines[i].area.h / 2) || !belongs(lines[i].area, lines[j].area, boxes[group[i]], boxes[group[j]]) { continue }
+                for g in mut group { if g == from { g = to } }
+                boxes[to] = boxes[to].joined(boxes[from])
+                rooms[to] = shared(rooms[to], rooms[from])
+                joined = true
+            }
+        }
+    }
+    let blocks: Vec<Block> = []
+    for id in 0..lines.len() {
+        if group[id] != id { continue }
+        let picked = [lines[i].clone() for i in 0..lines.len() if group[i] == id]
+        picked.sort_by { a, b => reading_order(a.area, b.area) }
+        blocks.push(Block { lines: picked, area: boxes[id] })
+    }
+    blocks.sort_by { a, b => reading_order(a.area, b.area) }
+    blocks
+}
+
+priv fn carries_on(a: Line, b: Line) -> bool {
+    let slack = b.area.h / 2
+    a.area.y < b.area.y && shares_edge(a.area, b.area) && belongs(a.area, b.area, a.area, b.area) && has_room(a.room, b.area, slack) && has_room(b.room, a.area, slack)
+}
+
+priv fn stitched(blocks: [Block]) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for b in blocks {
+        let host: Option<u64> = .None
+        for i in 0..out.len() { for line in out[i].lines { if carries_on(line, b.lines[0]) { host = .Some(i) } } }
+        if host is .Some(i) {
+            for line in b.lines { out[i].lines.push(line.clone()) }
+            out[i].area = out[i].area.joined(b.area)
+        } else { out.push(b.clone()) }
+    }
+    out
+}
+
+priv fn reading_order(a: Area, b: Area) -> Ordering {
+    let by_row = a.y.cmp(b.y)
+    if by_row is .Equal { a.x.cmp(b.x) } else { by_row }
+}
+
+pub fn Block.row_count(b: Block) -> u64 { rows_of(b).len() }
+
+priv fn rows_of(b: Block) -> Vec<Line> {
+    let rows: Vec<Line> = []
+    for line in b.lines {
+        let last = rows.len()
+        if last > 0 && same_row(rows[last - 1].area, line.area) {
+            for w in line.words { rows[last - 1].words.push(w.clone()) }
+            rows[last - 1].area = rows[last - 1].area.joined(line.area)
+        } else { rows.push(line.clone()) }
+    }
+    for row in mut rows { row.words = reading_way(row.words) }
+    rows
+}
+
+priv fn reading_way(words: [Word]) -> Vec<Word> {
+    let sorted = [w.clone() for w in words]
+    sorted.sort_by { a, b => a.area.x.cmp(b.area.x) }
+    let turned: u64 = 0
+    let straight: u64 = 0
+    for w in sorted { if is_leftward(w.text) { turned += 1 } else if is_latin(w.text) { straight += 1 } }
+    if turned <= straight { return sorted }
+    let out: Vec<Word> = []
+    let to = sorted.len()
+    while to > 0 {
+        let from = to - 1
+        while !is_leftward(sorted[to - 1].text) && from > 0 && !is_leftward(sorted[from - 1].text) { from -= 1 }
+        for w in sorted[from..to] { out.push(w.clone()) }
+        to = from
+    }
+    out
+}
+
+priv fn is_leftward(text: str) -> bool {
+    for c in text.chars() { if c >= '\u{590}' && c < '\u{900}' { return true } }
+    false
+}
+
+priv fn has_dense(text: str) -> bool {
+    for c in text.chars() { if is_dense(c) { return true } }
+    false
+}
+
+priv fn is_latin(text: str) -> bool {
+    for c in text.chars() { if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' { return true } }
+    false
+}
+
+priv fn letter_width(a: Area, text: str) -> i64 {
+    let count = char_count(text)
+    if count < 3 { 0 } else { a.w / count }
+}
+
+priv const WIDE_LETTER: i64 = 60
+
+priv fn is_far(a: Area, a_text: str, b: Area, b_text: str, twentieths: i64) -> bool {
+    let space = std.num.max(b.x - a.right(), a.x - b.right())
+    let letter = std.num.max(letter_width(a, a_text), letter_width(b, b_text))
+    if is_bullet(a_text) && a.x < b.x { return false }
+    let tall = std.num.max(a.h, b.h)
+    space * 20 > tall * twentieths && (letter * 100 < tall * WIDE_LETTER || space * 4 > letter * 5)
+}
+
+priv const FEW_WORDS: u64 = 4
+priv const MANY_WORDS: u64 = 10
+
+priv fn fixed_width(rows: [Line]) -> Option<i64> {
+    let widths: Vec<i64> = []
+    for row in rows { for w in row.words { if char_count(w.text) >= 4 && !has_dense(w.text) { widths.push(w.area.w * 1000 / char_count(w.text)) } } }
+    if widths.is_empty() { return .None }
+    widths.sort()
+    let middle = widths[widths.len() / 2]
+    let spread: i64 = 0
+    for w in widths { spread += (w - middle).abs() }
+    let most: i64 = if widths.len() >= MANY_WORDS { 4 } else { 3 }
+    let is_exact = spread * 100 < middle * most * widths.len().to_i64()
+    if middle > 0 && is_exact && (is_marked(rows) || widths.len() >= FEW_WORDS) { .Some(middle) } else { .None }
+}
+
+priv fn is_marked(rows: [Line]) -> bool {
+    for row in rows { for w in row.words { if has_code_mark(w.text) { return true } } }
+    false
+}
+
+priv fn has_code_mark(text: str) -> bool {
+    for b in std.bytes.of_str(text) { for mark in std.bytes.of_str("{}()=;<>_$[]|") { if b == mark { return true } } }
+    false
+}
+
+priv fn spaces_in(gap: i64, width: i64) -> i64 { (gap * 1000 + width / 2) / width }
+
+pub fn Block.layout(b: Block) -> Layout {
+    let rows = rows_of(b)
+    let width = fixed_width(rows)
+    let pitch = row_pitch(rows)
+    let text = ""
+    let placed: Vec<Placed> = []
+    for i in 0..rows.len() {
+        if i > 0 {
+            let step = rows[i].area.y - rows[i - 1].area.y
+            let breaks = if width.is_some() && pitch > 0 { std.num.clamp((step * 2 + pitch) / (pitch * 2), 1, 4) } else { 1 }
+            for _ in 0..breaks { text.push("\n") }
+        }
+        let edge = b.area.x
+        for w in rows[i].words {
+            let first = edge == b.area.x && (text.is_empty() || text.ends_with("\n"))
+            let gap = std.num.max(w.area.x - edge, 0)
+            let spaces = match width {
+                .Some(one) => if first { spaces_in(gap, one) } else { std.num.max(spaces_in(gap, one), 1) }
+                .None => if first { 0 } else { 1 }
+            }
+            for _ in 0..std.num.min(spaces, 200) { text.push(" ") }
+            let from = text.len()
+            text.push(w.text)
+            placed.push(Placed { row: i, from, to: text.len(), area: w.area })
+            edge = w.area.right()
+        }
+    }
+    Layout { text, words: placed, is_code: width.is_some() && (rows.len() > 1 || long_words(rows) >= FEW_WORDS && is_marked(rows)) }
+}
+
+priv fn long_words(rows: [Line]) -> u64 {
+    let n: u64 = 0
+    for row in rows { for w in row.words { if char_count(w.text) >= 4 { n += 1 } } }
+    n
+}
+
+priv fn row_pitch(rows: [Line]) -> i64 {
+    if rows.len() < 2 { return 0 }
+    let steps: Vec<i64> = [rows[i].area.y - rows[i - 1].area.y for i in 1..rows.len()]
+    steps.sort()
+    steps[steps.len() / 4]
+}

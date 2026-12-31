@@ -1,0 +1,4 @@
+Workspace {
+    toolchain: "0.0.28"
+    members: ["nick", "nick/mac", "apps/nick-app", "tools/gate", "tools/bench"]
+}

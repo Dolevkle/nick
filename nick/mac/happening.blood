@@ -1,0 +1,117 @@
+namespace nick.mac
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    KeyDown
+    KeyUp
+    Captured
+    CaptureFailed
+    PageRead
+    ObjectsFound
+    Clicked
+    Pulled
+    DragEnded
+    Interrupted
+    Checked
+    Ticked
+    Ready
+    Cooled
+    PageFound
+    Escaped
+    Sized
+    TreeRead
+    Unapproved
+}
+
+priv const KINDS: [Kind; 19] = [
+    .KeyDown, .KeyUp, .Captured, .CaptureFailed, .PageRead, .ObjectsFound, .Clicked,
+    .Pulled, .DragEnded, .Interrupted, .Checked, .Ticked, .Ready, .Cooled, .PageFound, .Escaped, .Sized, .TreeRead,
+    .Unapproved,
+]
+
+@repr(C) @derive(Copy)
+pub struct Happening {
+    pub kind: u32
+    pub display: u32
+    pub turn: u64
+    pub x: f64
+    pub y: f64
+    pub ms: f64
+    pub key: u32
+    pub button: u32
+}
+
+pub fn Kind.number(k: Kind) -> u32 {
+    for i in 0..KINDS.len() { if KINDS[i] == k { return i.to_u32() + 1 } }
+    0
+}
+
+pub fn Happening.blank() -> Happening {
+    Happening { kind: 0, display: 0, turn: 0, x: 0.0, y: 0.0, ms: 0.0, key: 0, button: 0 }
+}
+
+pub fn Happening.named(h: Happening) -> Option<Kind> {
+    let at = h.kind.to_u64()
+    if at == 0 || at > KINDS.len() { .None } else { .Some(KINDS[at - 1]) }
+}
+
+priv const NODE_FIELDS: u64 = 6
+
+priv const ROLES: [nick.Role; 9] = [.Group, .List, .Row, .Cell, .Control, .Link, .Picture, .Text, .Secret]
+
+pub fn nodes_from(numbers: [i32]) -> Vec<nick.Node> {
+    let out: Vec<nick.Node> = []
+    let at: u64 = 0
+    while at + NODE_FIELDS <= numbers.len() {
+        let n = numbers[at..at + NODE_FIELDS]
+        at += NODE_FIELDS
+        if n[0] < 0 || n[0].to_u64() >= ROLES.len() { continue }
+        out.push(nick.Node { role: ROLES[n[0].to_u64()], depth: n[1].to_u32(), area: nick.Area { x: n[2].to_i64(), y: n[3].to_i64(), w: n[4].to_i64(), h: n[5].to_i64() } })
+    }
+    out
+}
+
+priv const MARK_FIELDS: u64 = 12
+priv const CELL: i32 = 1
+priv const TURNED: i32 = 2
+
+pub struct Reading {
+    pub lines: Vec<nick.Line>
+    pub tables: Vec<Vec<nick.Cell>>
+    pub turned: Vec<nick.Area>
+}
+
+pub fn Reading.from_marks(marks: [i32], letters: [u8]) -> Reading {
+    let lines: Vec<nick.Line> = []
+    let tables: Vec<Vec<nick.Cell>> = []
+    let turned: Vec<nick.Area> = []
+    let words: Vec<nick.Word> = []
+    let group: i32 = -1
+    let at: u64 = 0
+    while at + MARK_FIELDS <= marks.len() {
+        let m = marks[at..at + MARK_FIELDS]
+        at += MARK_FIELDS
+        let area = nick.Area { x: m[2].to_i64(), y: m[3].to_i64(), w: m[4].to_i64(), h: m[5].to_i64() }
+        let from = std.num.min(m[10].to_u64(), letters.len())
+        let to = std.num.clamp(m[11].to_u64(), from, letters.len())
+        let text = std.text.from_utf8_lossy(letters[from..to])
+        if m[0] != CELL {
+            if m[0] == TURNED { turned.push(area) }
+            if m[1] != group && !words.is_empty() { lines.push(nick.Line.from_words(std.mem.take(mut words))) }
+            group = m[1]
+            words.push(nick.Word { text, area })
+            continue
+        }
+        while tables.len() <= m[1].to_u64() { tables.push([]) }
+        tables[m[1].to_u64()].push(nick.Cell {
+            text
+            row: m[6].to_u64()
+            column: m[7].to_u64()
+            row_span: m[8].to_u64()
+            column_span: m[9].to_u64()
+            area
+        })
+    }
+    if !words.is_empty() { lines.push(nick.Line.from_words(move words)) }
+    Reading { lines, tables, turned }
+}

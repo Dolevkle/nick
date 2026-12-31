@@ -1,0 +1,93 @@
+namespace nick
+
+priv const CELL: i64 = 12
+priv const ROW: i64 = 26
+
+priv fn drawn(code: str, x: i64, y: i64) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    let row: i64 = 0
+    for text in code.lines() {
+        let words: Vec<Word> = []
+        let from: Option<i64> = .None
+        let word = ""
+        let column: i64 = 0
+        for c in "$text ".chars() {
+            if c == ' ' {
+                if from is .Some(start) {
+                    words.push(Word { text: word.clone(), area: Area { x: x + start * CELL, y: y + row * ROW, w: (column - start) * CELL, h: 18 } })
+                }
+                from = .None
+                word = ""
+            } else {
+                if from is .None { from = .Some(column) }
+                std.text.push_char(mut word, c)
+            }
+            column += 1
+        }
+        if !words.is_empty() { lines.push(Line.from_words(move words)) }
+        row += 1
+    }
+    lines
+}
+
+priv const SAMPLE: str = "def total(rows):\n    sum = 0\n    for row in rows:\n        if row.price:\n            sum += row.price\n\n    return sum"
+
+test "code keeps its line breaks, indentation, inner spacing and blank lines" {
+    let blocks = blocks_of(drawn(SAMPLE, 300, 200))
+    assert blocks.len() == 1
+    assert blocks[0].layout().text == SAMPLE
+}
+
+test "any indented code comes back as it was drawn" {
+    verify.property(seed: 41, trials: 400) { mut t =>
+        let code = ""
+        let rows = 2 + t.pick(8)
+        for i in 0..rows {
+            if i > 0 { code.push("\n") }
+            let depth = if i == 0 { 0 } else { t.pick(4) * 4 }
+            for _ in 0..depth { code.push(" ") }
+            let words = if i == 0 { 4 } else { 1 + t.pick(5) }
+            for w in 0..words {
+                if w > 0 { code.push(" ") }
+                for _ in 0..4 + t.pick(6) { code.push(["a", "é", "(", "x", "="][t.pick(5)]) }
+            }
+        }
+        let blocks = blocks_of(drawn(code, 40, 40))
+        blocks.len() == 1 && blocks[0].layout().text == code
+    }
+}
+
+test "blocks do not depend on the order lines were found in" {
+    verify.property(seed: 42, trials: 400) { mut t =>
+        let lines = drawn(SAMPLE, 300, 200)
+        for line in drawn("another block\nof text here", 300, 800) { lines.push(line.clone()) }
+        for i in 0..lines.len() {
+            let j = t.pick(lines.len())
+            let held = lines[i].clone()
+            lines[i] = lines[j].clone()
+            lines[j] = held
+        }
+        let blocks = blocks_of(lines)
+        blocks.len() == 2 && blocks[0].layout().text == SAMPLE && blocks[1].layout().text == "another block\nof text here"
+    }
+}
+
+priv fn proportional(x: i64, y: i64) -> Line {
+    Line.from_words([
+        Word { text: "Willow", area: Area { x, y, w: 90, h: 20 } }
+        Word { text: "little", area: Area { x: x + 100, y, w: 34, h: 20 } }
+    ])
+}
+
+test "proportional text joins words with one space and does not invent indentation" {
+    let blocks = blocks_of([proportional(100, 60), proportional(126, 40)])
+    assert blocks.len() == 1
+    assert blocks[0].layout().text == "Willow little\nWillow little"
+}
+
+test "each word's place in the text points back at its own box" {
+    let layout = blocks_of(drawn(SAMPLE, 300, 200))[0].layout()
+    assert layout.words.len() == 16
+    let word = layout.words[4]
+    assert layout.text[word.from..word.to] == "0"
+}

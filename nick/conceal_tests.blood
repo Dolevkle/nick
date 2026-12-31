@@ -1,0 +1,54 @@
+namespace nick
+
+priv fn draw_picture(mut t: std.Tape, width: i64, height: i64) -> Picture {
+    let p = Picture.blank(width, height)
+    for i in 0..p.rgba.len() { p.rgba[i] = t.pick(256).to_u8() }
+    p
+}
+
+test "what lies under a concealed area cannot change the result" {
+    verify.property(seed: 61, trials: 60) { mut t =>
+        let p = draw_picture(mut t, 24, 16)
+        let area = Area { x: t.pick(26).to_i64() - 2, y: t.pick(18).to_i64() - 2, w: 1 + t.pick(20).to_i64(), h: 1 + t.pick(14).to_i64() }
+        let other = p.clone()
+        let inside = area.clipped(p.bounds())
+        for y in inside.y..inside.bottom() {
+            for x in inside.x..inside.right() {
+                for c in 0..3u64 { other.rgba[((y * 24 + x) * 4).to_u64() + c] = t.pick(256).to_u8() }
+            }
+        }
+        p.conceal(area)
+        other.conceal(area)
+        p.rgba == other.rgba
+    }
+}
+
+test "concealing leaves every pixel outside the area alone" {
+    verify.property(seed: 62, trials: 60) { mut t =>
+        let p = draw_picture(mut t, 24, 16)
+        let before = p.clone()
+        let area = Area { x: t.pick(20).to_i64(), y: t.pick(12).to_i64(), w: 1 + t.pick(10).to_i64(), h: 1 + t.pick(8).to_i64() }
+        p.conceal(area)
+        let same = true
+        for y in 0..16i64 {
+            for x in 0..24i64 {
+                if area.contains(Pixel { x, y }) { continue }
+                let at = ((y * 24 + x) * 4).to_u64()
+                for c in 0..4u64 { if p.rgba[at + c] != before.rgba[at + c] { same = false } }
+            }
+        }
+        same
+    }
+}
+
+test "a lifted sentence shows its own rows and nothing of the words beside them" {
+    let p = Picture.blank(100, 40)
+    for i in 0..p.rgba.len() { p.rgba[i] = 255 }
+    p.keep_rows([Area { x: 60, y: 2, w: 38, h: 14 }, Area { x: 2, y: 22, w: 30, h: 14 }], 2)
+    for y in 0..40i64 {
+        for x in 0..100i64 {
+            let is_shown = p.rgba[offset_of(p, x, y) + 3] == 255
+            assert is_shown == (if y < 19 { x >= 58 } else { x < 34 })
+        }
+    }
+}

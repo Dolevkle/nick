@@ -1,0 +1,113 @@
+namespace nick
+
+@derive(Copy, Eq, Show)
+pub enum Hint {
+    Quiet
+    Welcome
+    NotAllowed
+    NoPicture
+    Point
+    Take { kind: ItemKind, size: Size, can_narrow: bool }
+    Empty
+    Waiting
+    TooEarly
+    Copied { hidden: u64 }
+}
+
+@derive(Copy)
+pub struct Guide {
+    priv message: Hint
+    priv left: f64
+    priv aim: Hint
+    priv bare: f64
+    priv is_settled: bool
+}
+
+priv const MESSAGE_MS: f64 = 2500.0
+priv const BARE_MS: f64 = 700.0
+
+pub fn Guide.quiet() -> Guide { Guide { message: .Quiet, left: 0.0, aim: .Quiet, bare: 0.0, is_settled: false } }
+
+pub fn Guide.freeze(mut g: Guide) { g = Guide { aim: .Point, ..Guide.quiet() } }
+
+pub fn Guide.settle(mut g: Guide) { g.is_settled = true }
+
+pub fn Guide.point(mut g: Guide, aim: Option<Item>, size: Size, can_narrow: bool) {
+    g.aim = if aim is .Some(item) { .Take { kind: item.kind, size: item.held_as(size), can_narrow } } else { .Point }
+    g.bare = 0.0
+    if g.left <= 0.0 && g.message != .Waiting { g.message = .Quiet }
+}
+
+priv fn Item.held_as(i: Item, size: Size) -> Size {
+    match i.part {
+        .Cell { .. } => .Word
+        .Row { .. } => .Line
+        .Whole | .Words { .. } => size
+    }
+}
+
+pub fn Guide.tell(mut g: Guide, message: Hint) {
+    g.message = message
+    g.left = MESSAGE_MS
+}
+
+pub fn Guide.step(mut g: Guide, ms: f64) {
+    g.left -= ms
+    if g.left <= 0.0 && g.message != .Waiting && !(g.message is .Copied { .. }) { g.message = .Quiet }
+    if g.aim == .Point { g.bare += ms }
+}
+
+pub fn Guide.hint(g: Guide) -> Hint {
+    if g.message != .Quiet { return g.message }
+    if g.aim == .Point && g.is_settled && g.bare >= BARE_MS { .Empty } else { g.aim }
+}
+
+pub fn Hint.is_by_pointer(h: Hint) -> bool {
+    match h {
+        .Empty | .Waiting | .TooEarly | .Copied { .. } => true
+        .Quiet | .Welcome | .NotAllowed | .NoPicture | .Point | .Take { .. } => false
+    }
+}
+
+pub fn Hint.line(h: Hint) -> str {
+    match h {
+        .Quiet => ""
+        .Welcome => "Nick is ready. Tap the right ⌥ Option key to freeze the screen."
+        .NotAllowed => "Nick can't see your screen yet. Click here and switch Nick on. Nick then opens again by itself."
+        .NoPicture => "Nick couldn't freeze the screen. Tap right ⌥ Option to try again."
+        .Point => "Point at text, a picture or a table  ·  Esc to leave"
+        .Take { kind, size, can_narrow } => "Click to copy ${named(kind, size)}  ·  Drag it into any app${scrolling(kind, size, can_narrow)}  ·  Esc to leave"
+        .Empty => "Nothing to grab here. Point at text, a picture or a table  ·  Esc to leave"
+        .Waiting => "Still reading the screen. This will be copied in a moment."
+        .TooEarly => "Still reading the screen. Drag it again in a moment."
+        .Copied { hidden } => match hidden {
+            0 => "Copied. Press Esc, then ⌘V to paste."
+            1 => "Copied, with 1 private detail hidden. Press Esc, then ⌘V to paste."
+            n => "Copied, with $n private details hidden. Press Esc, then ⌘V to paste."
+        }
+    }
+}
+
+priv fn named(kind: ItemKind, size: Size) -> str {
+    match (kind, size) {
+        (.Object, _) => "this picture"
+        (.Thing, _) => "this"
+        (.Text, .Whole) => "all of this text"
+        (.Text, .Thing) | (.Text, .Part) | (.Text, .Paragraph) => "this text"
+        (.Text, .Sentence) => "this sentence"
+        (.Text, .Line) => "this line"
+        (.Text, .Word) => "this word"
+        (.Table, .Whole) | (.Table, .Thing) | (.Table, .Part) | (.Table, .Paragraph) => "this table"
+        (.Table, .Sentence) | (.Table, .Line) => "this row"
+        (.Table, .Word) => "this cell"
+    }
+}
+
+priv fn scrolling(kind: ItemKind, size: Size, can_narrow: bool) -> str {
+    if !can_narrow || kind == .Object { return "" }
+    match size {
+        .Whole => "  ·  Scroll down for less"
+        .Thing | .Part | .Paragraph | .Sentence | .Line => "  ·  Scroll for more or less"
+        .Word => "  ·  Scroll up for more"
+    }
+}

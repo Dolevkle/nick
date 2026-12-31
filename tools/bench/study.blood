@@ -1,0 +1,50 @@
+namespace bench
+
+pub struct Tally {
+    pub freezes: u64 = 0
+    pub grabs: u64 = 0
+    pub first_grab_ms: Option<u64> = .None
+    pub dead_clicks: u64 = 0
+    pub early_clicks: u64 = 0
+    pub refused: u64 = 0
+    pub presses: Vec<u64> = []
+}
+
+pub fn Tally.from_log(log: str) -> Tally fails { std.Malformed, std.Overflow } {
+    let t = Tally {}
+    let began: Option<u64> = .None
+    let is_down = false
+    for line in log.lines() {
+        let parts = line.split("\t")
+        if parts.len() != 4 { continue }
+        let wall = std.num.parse_u64(parts[0])?
+        let what = parts[3].split(" ")[0]
+        match what {
+            "key-down" => {
+                t.freezes += 1
+                is_down = true
+                if began.is_none() { began = .Some(wall) }
+            }
+            "key-up" => {
+                if is_down { t.presses.push(std.num.parse_u64(parts[2])?) }
+                is_down = false
+            }
+            "copied" | "lifted" => {
+                t.grabs += 1
+                if t.first_grab_ms.is_none() && began is .Some(from) { t.first_grab_ms = .Some(wall - from) }
+            }
+            "empty-click" | "early-pull" | "empty-pull" => { t.dead_clicks += 1 }
+            "early-click" => { t.early_clicks += 1 }
+            "not-allowed" | "no-picture" => { t.refused += 1 }
+            _ => {}
+        }
+    }
+    t.presses.sort()
+    t
+}
+
+pub fn Tally.text(t: Tally) -> str {
+    let first = if t.first_grab_ms is .Some(ms) { "${ms / 1000}.${ms % 1000 / 100} s after the first press" } else { "never" }
+    let press = if t.presses.is_empty() { "none" } else { "median ${t.presses[t.presses.len() / 2]} ms, longest ${t.presses[t.presses.len() - 1]} ms" }
+    "freezes          ${t.freezes}\nfirst grab       $first\ngrabs            ${t.grabs}\nclicks and drags that did nothing  ${t.dead_clicks}\nearly clicks     ${t.early_clicks}\nfailed freezes   ${t.refused}\nkey presses      $press\n"
+}

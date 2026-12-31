@@ -1,0 +1,340 @@
+namespace nick
+
+priv const TURNS: u8 = 3
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Stage { Idle, Capturing, Frozen, Words, Everything, Drag }
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Desk {
+    stage: Stage
+    turn: u8 = 0
+    button: bool = false
+    asked: u8 = 0
+    reading: u8 = 0
+    seeking: u8 = 0
+    frames: u8 = 0
+    covered: bool = false
+    piece: bool = false
+    waiting: bool = false
+    searched: u8 = 0
+    leaked: bool = false
+    escaped: bool = false
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Move {
+    Press
+    Escape
+    Arrive { turn: u8 }
+    Fail { turn: u8 }
+    Read { turn: u8, hit: bool }
+    Settle { turn: u8, hit: bool }
+    Click { hit: bool }
+    Pull
+    Drop
+    DropUnseen
+    Interrupt
+    Type
+    Check
+    Rest
+}
+
+priv fn bit(turn: u8) -> u8 { 1 << (turn - 1) }
+
+priv fn has(mask: u8, turn: u8) -> bool { turn > 0 && (mask & bit(turn)) != 0 }
+
+@derive(Copy, Eq)
+priv enum Fault { None, KeepOverlay, AcceptLateFrame, GrabBeforeSearch, OpenOverlay, NoRest, DeafEscape, StuckDrag, KeepFrame, LostClick }
+
+@derive(Copy)
+priv struct Rules { fault: Fault = .None }
+
+priv fn is_on(d: Desk) -> bool {
+    match d.stage {
+        .Capturing | .Frozen | .Words | .Everything => true
+        .Idle | .Drag => false
+    }
+}
+
+priv fn left(r: Rules, d: Desk, stage: Stage) -> Desk {
+    if !is_on(d) { return d }
+    Desk {
+        stage
+        covered: r.fault == .KeepOverlay && d.stage == .Capturing
+        frames: if r.fault == .KeepFrame { d.frames } else { 0 }
+        waiting: false
+        ..d
+    }
+}
+
+priv fn dropped(r: Rules, d: Desk) -> Desk {
+    if d.stage != .Drag || r.fault == .StuckDrag { return d }
+    Desk { stage: .Idle, piece: false, ..d }
+}
+
+priv fn moved(r: Rules, before: Desk, a: Move) -> Option<Desk> {
+    let d = Desk { escaped: false, ..before }
+    match a {
+        .Press => match d.stage {
+            .Idle => {
+                if d.turn == TURNS { return .None }
+                let turn = d.turn + 1
+                .Some(Desk { stage: .Capturing, turn, covered: r.fault != .OpenOverlay, asked: d.asked | bit(turn), ..d })
+            }
+            .Capturing | .Frozen | .Words | .Everything => .Some(left(r, d, .Idle))
+            .Drag => .Some(d)
+        }
+        .Escape => .Some(Desk { escaped: true, ..if r.fault == .DeafEscape { d } else { left(r, d, .Idle) } })
+        .Arrive { turn } => {
+            if !has(d.asked, turn) { return .None }
+            let rest = Desk { asked: d.asked & ~bit(turn), ..d }
+            if d.stage == .Capturing && (turn == d.turn || r.fault == .AcceptLateFrame) {
+                .Some(Desk { stage: .Frozen, frames: bit(turn), reading: d.reading | bit(turn), ..rest })
+            } else { .Some(rest) }
+        }
+        .Fail { turn } => {
+            if !has(d.asked, turn) { return .None }
+            let rest = Desk { asked: d.asked & ~bit(turn), ..d }
+            if d.stage == .Capturing && turn == d.turn { .Some(left(r, rest, .Idle)) } else { .Some(rest) }
+        }
+        .Read { turn, hit } => {
+            if !has(d.reading, turn) { return .None }
+            let rest = Desk { reading: d.reading & ~bit(turn), seeking: d.seeking | bit(turn), ..d }
+            if d.stage != .Frozen || turn != d.turn { return .Some(rest) }
+            .Some(Desk { stage: .Words, searched: d.searched | bit(turn), waiting: d.waiting && !hit, ..rest })
+        }
+        .Settle { turn, .. } => {
+            if !has(d.seeking, turn) { return .None }
+            let rest = Desk { seeking: d.seeking & ~bit(turn), ..d }
+            if d.stage != .Words || turn != d.turn { return .Some(rest) }
+            .Some(Desk { stage: .Everything, waiting: d.waiting && r.fault == .LostClick, ..rest })
+        }
+        .Click { hit } => match d.stage {
+            .Capturing | .Frozen => .Some(Desk { waiting: true, ..d })
+            .Words => .Some(Desk { waiting: !hit, ..d })
+            .Everything | .Idle | .Drag => .Some(d)
+        }
+        .Pull => {
+            if d.button { return .None }
+            let early = d.stage == .Frozen && r.fault == .GrabBeforeSearch
+            if d.stage != .Words && d.stage != .Everything && !early { return .Some(Desk { button: true, ..d }) }
+            .Some(Desk { button: true, piece: true, leaked: d.leaked || early, ..left(r, d, .Drag) })
+        }
+        .Drop => if d.button { .Some(dropped(r, Desk { button: false, ..d })) } else { .None }
+        .DropUnseen => if d.button { .Some(Desk { button: false, ..d }) } else { .None }
+        .Interrupt => .Some(left(r, d, .Idle))
+        .Check => .Some(if d.button { d } else { dropped(r, d) })
+        .Type | .Rest => {
+            let one = if a is .Rest && r.fault == .NoRest { d } else { left(r, d, .Idle) }
+            .Some(if d.button { one } else { dropped(r, one) })
+        }
+    }
+}
+
+priv fn broke(move name: str) -> verify.FailureId { verify.FailureId.invariant("desk", .Custom(name)) }
+
+impl verify.Model<Desk, Move> for Rules {
+    fn init(_m: Self, mut out: Vec<Desk>) { out.push(Desk { stage: .Idle }) }
+    fn actions(_m: Self, _s: Desk, mut out: Vec<Move>) {
+        for a in [Move.Press, .Escape, .Pull, .Drop, .DropUnseen, .Interrupt, .Type, .Check, .Rest] { out.push(a) }
+        for turn in 1..=TURNS {
+            out.push(.Arrive { turn })
+            out.push(.Fail { turn })
+        }
+        for hit in [true, false] {
+            out.push(.Click { hit })
+            for turn in 1..=TURNS {
+                out.push(.Read { turn, hit })
+                out.push(.Settle { turn, hit })
+            }
+        }
+    }
+    fn step(m: Self, s: Desk, a: Move) -> Option<Desk> { moved(m, s, a) }
+    fn check(_m: Self, d: Desk, mut broken: Vec<verify.FailureId>) {
+        if d.covered && !is_on(d) { broken.push(broke("overlay left on screen")) }
+        if is_on(d) && !d.covered { broken.push(broke("a click can reach the app")) }
+        if d.escaped && is_on(d) { broken.push(broke("Esc did not end the freeze")) }
+        if d.frames != 0 && !(is_on(d) && d.frames == bit(d.turn)) { broken.push(broke("a frame outlived its session")) }
+        if d.leaked { broken.push(broke("exported before the search")) }
+        if d.waiting && (!is_on(d) || d.stage == .Everything) { broken.push(broke("a click was never answered")) }
+        if d.piece != (d.stage == .Drag) { broken.push(broke("a piece without a drag")) }
+    }
+}
+
+impl verify.Named<Move> for Rules {
+    fn action_name(_m: Self, a: Move) -> str { "$a" }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Goal { CarryingOrOver }
+
+@derive(Copy, Eq, Show)
+priv enum Law { TimerFires }
+
+impl verify.Temporal<Desk, Move, Goal, Law> for Rules {
+    fn holds(_m: Self, _p: Goal, d: Desk) -> bool {
+        let over = d.stage == .Idle && !d.covered && d.frames == 0 && !d.piece
+        (d.stage == .Drag && d.button) || over
+    }
+    fn law(_m: Self, a: Move) -> Option<Law> { if a is .Rest { .Some(.TimerFires) } else { .None } }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Goal>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.AlwaysEventually { pred: .CarryingOrOver })
+        fair.push(.Weak { law: .TimerFires })
+    }
+}
+
+@derive(Copy)
+priv struct RealDesk {
+    session: Session = Session {}
+    seen: Desk = Desk { stage: .Idle }
+    deaf_to_uncover: bool = false
+}
+
+priv fn RealDesk.tell(mut r: RealDesk, event: Event, hit: bool) {
+    let commands: Vec<Command> = []
+    r.session.step(event, mut commands)
+    let retry = false
+    for c in commands {
+        match c {
+            .Cover => { r.seen.covered = true }
+            .Capture { turn } => { r.seen.asked = r.seen.asked | bit(turn.to_u8()) }
+            .Show { turn } => { r.seen.reading = r.seen.reading | bit(turn.to_u8()) }
+            .Copy => { if !has(r.seen.searched, r.seen.turn) { r.seen.leaked = true } }
+            .Retry => { retry = true }
+            .Wait | .Miss => {}
+            .Lift => {
+                r.seen.piece = true
+                if !has(r.seen.searched, r.seen.turn) { r.seen.leaked = true }
+            }
+            .Uncover => { if !r.deaf_to_uncover { r.seen.covered = false } }
+            .Forget { turn } => { r.seen.frames = r.seen.frames & ~bit(turn.to_u8()) }
+            .LetGo => { r.seen.piece = false }
+        }
+    }
+    if retry { r.tell(.Picked { found: hit }, hit) }
+    r.seen.turn = r.session.turn.to_u8()
+    r.seen.waiting = r.session.phase is .Capturing { asked: true } || r.session.phase is .Frozen { asked: true, .. }
+    r.seen.stage = match r.session.phase {
+        .Idle => .Idle
+        .Capturing { .. } => .Capturing
+        .Frozen { search, .. } => match search {
+            .Nothing => .Frozen
+            .Words => .Words
+            .Everything => .Everything
+        }
+        .Dragging => .Drag
+    }
+}
+
+priv fn RealDesk.can(r: RealDesk, a: Move) -> bool {
+    match a {
+        .Press => !(r.session.phase is .Idle && r.session.turn == TURNS.to_u64())
+        .Arrive { turn } | .Fail { turn } => has(r.seen.asked, turn)
+        .Read { turn, .. } => has(r.seen.reading, turn)
+        .Settle { turn, .. } => has(r.seen.seeking, turn)
+        .Pull => !r.seen.button
+        .Drop | .DropUnseen => r.seen.button
+        .Escape | .Click { .. } | .Interrupt | .Type | .Check | .Rest => true
+    }
+}
+
+priv fn RealDesk.check(mut r: RealDesk, typing: bool, still_ms: f64) { r.tell(.Checked { button: r.seen.button, typing, still_ms }, false) }
+
+impl verify.Sut<Desk, Move> for RealDesk {
+    fn reset(mut sut: Self) {
+        sut.session = Session {}
+        sut.seen = Desk { stage: .Idle }
+    }
+    fn apply(mut sut: Self, a: Move) fails { verify.Refused } {
+        if !sut.can(a) { fail verify.Refused {} }
+        sut.seen.escaped = a is .Escape
+        match a {
+            .Press => sut.tell(.KeyDown, false)
+            .Escape => sut.tell(.Escaped, false)
+            .Arrive { turn } => {
+                sut.seen.asked = sut.seen.asked & ~bit(turn)
+                sut.seen.frames = sut.seen.frames | bit(turn)
+                sut.tell(.Captured { turn: turn.to_u64() }, false)
+            }
+            .Fail { turn } => {
+                sut.seen.asked = sut.seen.asked & ~bit(turn)
+                sut.tell(.CaptureFailed { turn: turn.to_u64() }, false)
+            }
+            .Read { turn, hit } => {
+                sut.seen.reading = sut.seen.reading & ~bit(turn)
+                sut.seen.seeking = sut.seen.seeking | bit(turn)
+                if sut.session.phase is .Frozen { .. } && sut.session.turn == turn.to_u64() { sut.seen.searched = sut.seen.searched | bit(turn) }
+                sut.tell(.Searched { turn: turn.to_u64() }, hit)
+            }
+            .Settle { turn, hit } => {
+                sut.seen.seeking = sut.seen.seeking & ~bit(turn)
+                sut.tell(.Settled { turn: turn.to_u64() }, hit)
+            }
+            .Click { hit } => sut.tell(.Picked { found: hit }, hit)
+            .Pull => {
+                sut.seen.button = true
+                sut.tell(.Pulled, false)
+            }
+            .Drop => {
+                sut.seen.button = false
+                sut.tell(.DragEnded, false)
+            }
+            .DropUnseen => { sut.seen.button = false }
+            .Interrupt => sut.tell(.Interrupted, false)
+            .Type => sut.check(true, 0.0)
+            .Check => sut.check(false, LONGEST_REST_MS - 1.0)
+            .Rest => sut.check(false, LONGEST_REST_MS)
+        }
+    }
+    fn observe(sut: Self) -> Desk { sut.seen }
+}
+
+test "the overlay, clicks, Esc, late frames and early exports stay safe in every reachable state" {
+    let sp = verify.spec<Rules, Desk, Move>(Rules {})
+    let space = sp.explore(.{ name: "session", deadlock: true })
+    assert space.is_exhausted()
+    assert space.states_len() > 1000
+}
+
+test "every session ends once nobody touches the Mac, even when a capture never answers and events are lost" {
+    let sp = verify.spec<Rules, Desk, Move>(Rules {})
+    let space = sp.explore(.{ name: "session", deadlock: true })
+    sp.liveness(space, .{ name: "session ends" })
+}
+
+test "the real session does what the model says on every edge" {
+    let sp = verify.spec<Rules, Desk, Move>(Rules {})
+    let space = sp.explore(.{ name: "session", deadlock: true })
+    let real = RealDesk {}
+    sp.conform(space, mut real, .{ name: "real session" })
+}
+
+priv fn explored(fault: Fault) -> verify.Proof<Move> {
+    verify.spec<Rules, Desk, Move>(Rules { fault }).try_explore(.{ name: "session", deadlock: true }).verdict
+}
+
+priv fn lives(fault: Fault) -> verify.Proof<Move> {
+    let sp = verify.spec<Rules, Desk, Move>(Rules { fault })
+    let found = sp.try_explore(.{ name: "session", deadlock: true })
+    sp.try_liveness(found.space, .{ name: "session ends" })
+}
+
+test "each planted model bug is caught by the promise it breaks" {
+    verify.breaks("overlay stays", explored(.KeepOverlay), kind: .Some(.Custom("overlay left on screen"))).assert_caught()
+    verify.breaks("late frame accepted", explored(.AcceptLateFrame), kind: .Some(.Custom("a frame outlived its session"))).assert_caught()
+    verify.breaks("frame kept", explored(.KeepFrame), kind: .Some(.Custom("a frame outlived its session"))).assert_caught()
+    verify.breaks("early grab", explored(.GrabBeforeSearch), kind: .Some(.Custom("exported before the search"))).assert_caught()
+    verify.breaks("overlay lets clicks through", explored(.OpenOverlay), kind: .Some(.Custom("a click can reach the app"))).assert_caught()
+    verify.breaks("Esc ignored", explored(.DeafEscape), kind: .Some(.Custom("Esc did not end the freeze"))).assert_caught()
+    verify.breaks("early click forgotten", explored(.LostClick), kind: .Some(.Custom("a click was never answered"))).assert_caught()
+    verify.breaks("left alone, never ends", lives(.NoRest), kind: .Some(.Liveness)).assert_caught()
+    verify.breaks("drag never ends", lives(.StuckDrag), kind: .Some(.Liveness)).assert_caught()
+}
+
+test "a host that ignores one command no longer conforms" {
+    let sp = verify.spec<Rules, Desk, Move>(Rules {})
+    let found = sp.try_explore(.{ name: "session", deadlock: true })
+    let real = RealDesk { deaf_to_uncover: true }
+    verify.breaks("deaf host", sp.try_conform(found.space, mut real, .{ name: "real session" }), kind: .Some(.ConformDrift)).assert_caught()
+}

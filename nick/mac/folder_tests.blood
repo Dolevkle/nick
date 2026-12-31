@@ -1,0 +1,10 @@
+namespace nick.mac
+
+test "a piece left behind by a crash is gone at the next start" {
+    provide { std.sys.MemFs } {
+        empty_folder("/pieces")?
+        std.sys.Fs.write("/pieces/Nick 2.png", [1])?
+        empty_folder("/pieces")?
+        assert std.sys.Fs.list("/pieces")?.is_empty()
+    }
+}

@@ -1,0 +1,358 @@
+namespace nick
+
+@derive(Copy)
+pub struct Drop {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    priv ax: f32
+    priv ay: f32
+    priv pressure: f32
+    priv near: f32
+    pub seat: f32
+    pub depth: f32
+    pub size: f32
+    priv next: u32
+    priv home: u32
+}
+
+pub struct Fluid {
+    priv drops: Vec<Drop>
+    priv heads: Vec<u32>
+    priv wanted: u64
+    priv grain: f32
+    priv time: f32
+}
+
+@derive(Copy)
+pub struct Hand {
+    pub x: f32
+    pub y: f32
+    pub dx: f32
+    pub dy: f32
+}
+
+pub enum Course {
+    Bead
+    Around { outline: Outline }
+    Everywhere { outlines: Vec<Outline> }
+    Torn { page: Outline, piece: Outline, stretch: f32 }
+    Gone
+}
+
+pub const MOST_DROPS: u64 = 1900
+pub const FEWEST_DROPS: u64 = 90
+priv const BEAD_DROPS: u64 = 90
+priv const BEAD_GRAIN: f32 = 0.455
+priv const CELLS: u64 = 4096
+priv const STRANDS: f32 = 7.0
+priv const FRAME_UNIT: f32 = 33.0
+priv const RIPPLE_GRAIN: f32 = 0.8
+priv const FILL: f32 = 0.38
+priv const CLEAR: f32 = 2.0
+priv const SPREAD: f32 = 1.5
+priv const STAYS: f32 = 0.92
+
+pub fn Fluid.empty() -> Fluid {
+    Fluid { drops: [], heads: Vec.filled<u32>(CELLS, 0), wanted: 0, grain: BEAD_GRAIN, time: 0.0 }
+}
+
+pub fn Fluid.drops(f: Fluid) -> [Drop] { f.drops.view_of() }
+
+pub fn Fluid.grain(f: Fluid) -> f32 { f.grain }
+
+priv fn Fluid.reach(f: Fluid) -> f32 { 11.5 * f.grain }
+
+priv fn scatter(i: u64) -> f32 {
+    let t = i.to_f32() * 0.61803399
+    t - std.f32.floor(t)
+}
+
+@overflow(wrap)
+priv fn cell_of(cx: i64, cy: i64) -> u64 {
+    (cx.to_u64() * 73856093 ^ cy.to_u64() * 19349663) % CELLS
+}
+
+priv fn side_of(at: f32, reach: f32) -> i64 { std.f32.floor(at / reach).to_i64() }
+
+priv fn Fluid.sort_into_cells(mut f: Fluid) {
+    let reach = f.reach()
+    for h in mut f.heads { h = 0 }
+    for i in 0..f.drops.len() {
+        let cell = cell_of(side_of(f.drops[i].x, reach), side_of(f.drops[i].y, reach))
+        f.drops[i].next = f.heads[cell]
+        f.heads[cell] = i.to_u32() + 1
+    }
+}
+
+priv fn Fluid.press(mut f: Fluid) {
+    let reach = f.reach()
+    let far = reach * reach
+    for i in 0..f.drops.len() {
+        let p = f.drops[i]
+        let density = 0.0f32
+        let near = 0.0f32
+        let cx = side_of(p.x, reach)
+        let cy = side_of(p.y, reach)
+        for row in -1..2i64 {
+            for col in -1..2i64 {
+                let slot = f.heads[cell_of(cx + col, cy + row)]
+                while slot != 0 {
+                    let q = f.drops[slot.to_u64() - 1]
+                    let d2 = (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)
+                    if d2 < far && d2 > 0.00001 {
+                        let close = 1.0 - std.f32.sqrt(d2) / reach
+                        density += close * close
+                        near += close * close * close
+                    }
+                    slot = q.next
+                }
+            }
+        }
+        f.drops[i].pressure = (density - 2.68) * 0.35
+        f.drops[i].near = near * 0.46
+    }
+}
+
+priv fn Fluid.push_apart(mut f: Fluid) {
+    let reach = f.reach()
+    let far = reach * reach
+    for i in 0..f.drops.len() {
+        let p = f.drops[i]
+        let ax = 0.0f32
+        let ay = 0.0f32
+        let cx = side_of(p.x, reach)
+        let cy = side_of(p.y, reach)
+        for row in -1..2i64 {
+            for col in -1..2i64 {
+                let slot = f.heads[cell_of(cx + col, cy + row)]
+                while slot != 0 {
+                    let q = f.drops[slot.to_u64() - 1]
+                    let dx = p.x - q.x
+                    let dy = p.y - q.y
+                    let d2 = dx * dx + dy * dy
+                    if d2 < far && d2 > 0.00001 {
+                        let d = std.f32.sqrt(d2)
+                        let close = 1.0 - d / reach
+                        let push = close * (p.pressure + q.pressure + close * (p.near + q.near)) / d * f.grain
+                        let drag = 0.16 * close * close
+                        ax += dx * push + (q.vx - p.vx) * drag
+                        ay += dy * push + (q.vy - p.vy) * drag
+                    }
+                    slot = q.next
+                }
+            }
+        }
+        f.drops[i].ax = ax
+        f.drops[i].ay = ay
+    }
+}
+
+pub fn Fluid.pour(mut f: Fluid, x: f32, y: f32) {
+    f.drops.clear()
+    f.wanted = BEAD_DROPS
+    f.grain = BEAD_GRAIN
+    f.grow(x, y)
+}
+
+priv fn Fluid.grow(mut f: Fluid, x: f32, y: f32) {
+    while f.drops.len() < f.wanted {
+        let i = f.drops.len()
+        let from = if i < BEAD_DROPS { Spot { x, y } } else {
+            let host = f.drops[(i * 7919) % BEAD_DROPS]
+            Spot { x: host.x, y: host.y }
+        }
+        let turn = i.to_f32() * 2.3999632
+        let far = 3.2 * f.grain * std.f32.sqrt((i % BEAD_DROPS).to_f32() * 0.35 + 0.5)
+        f.drops.push(Drop {
+            x: from.x + far * std.f32.cos(turn)
+            y: from.y + far * std.f32.sin(turn)
+            vx: 0.0
+            vy: 0.0
+            ax: 0.0
+            ay: 0.0
+            pressure: 0.0
+            near: 0.0
+            seat: scatter(i)
+            depth: scatter(i * 3 + 1)
+            size: 0.2
+            next: 0
+            home: 0
+        })
+    }
+}
+
+pub fn Fluid.aim(mut f: Fluid, outline: Outline, x: f32, y: f32) {
+    f.grain = std.f32.clamp(outline.length() / 5280.0, std.f32.clamp(outline.thin() / 98.0, 0.364, 0.455), 0.88)
+    let need = (outline.length() * FILL / f.grain).to_i64()
+    f.wanted = std.num.clamp(need, FEWEST_DROPS.to_i64(), MOST_DROPS.to_i64()).to_u64()
+    f.grow(x, y)
+    let middle = outline.middle()
+    let order: Vec<(i64, u64)> = []
+    for i in 0..f.wanted {
+        order.push(((std.f32.atan2(f.drops[i].y - middle.y, f.drops[i].x - middle.x) * 100000.0).to_i64(), i))
+    }
+    order.sort_by { a, b => a.0.cmp(b.0) }
+    let first = 0.0f32
+    let nearest = 1.0e12f32
+    for s in 0..64u64 {
+        let seat = s.to_f32() / 64.0
+        let spot = outline.at(seat)
+        let turn = std.f32.atan2(spot.y - middle.y, spot.x - middle.x) + std.f32.PI
+        if turn < nearest {
+            nearest = turn
+            first = seat
+        }
+    }
+    let n = order.len().to_f32()
+    for rank in 0..order.len() { f.drops[order[rank].1].seat = first + rank.to_f32() / n }
+}
+
+pub fn Fluid.spread(mut f: Fluid, outlines: [Outline], x: f32, y: f32) {
+    let all = 0.0f32
+    for o in outlines { all += o.length() }
+    if all <= 0.0 { return }
+    f.grain = RIPPLE_GRAIN
+    f.wanted = std.num.clamp((all * 0.45 / f.grain).to_i64(), FEWEST_DROPS.to_i64(), MOST_DROPS.to_i64()).to_u64()
+    let old = f.drops.len()
+    f.grow(x, y)
+    let n = f.wanted.to_f32()
+    let home: u64 = 0
+    let before = 0.0f32
+    for i in 0..std.num.min(f.drops.len(), f.wanted) {
+        let along = (i.to_f32() + 0.5) / n * all
+        while home + 1 < outlines.len() && along >= before + outlines[home].length() {
+            before += outlines[home].length()
+            home += 1
+        }
+        f.drops[i].home = home.to_u32()
+        f.drops[i].seat = (along - before) / std.f32.max(outlines[home].length(), 1.0)
+        if i < old { continue }
+        let to = outlines[home].at(f.drops[i].seat)
+        let part = 0.08 + 0.3 * scatter(i * 7 + 3)
+        f.drops[i].x = x + (to.x - x) * part
+        f.drops[i].y = y + (to.y - y) * part
+    }
+}
+
+pub fn Fluid.splash(mut f: Fluid, x: f32, y: f32, force: f32) {
+    for p in mut f.drops {
+        let dx = p.x - x
+        let dy = p.y - y
+        let d2 = dx * dx + dy * dy
+        let near = std.f32.clamp(1.0 - d2 / 14000.0, 0.0, 1.0)
+        let push = force * near * near / std.f32.sqrt(d2 + 120.0)
+        p.vx += dx * push
+        p.vy += dy * push
+    }
+}
+
+priv const DRIPS: f32 = 9.0
+priv const DRIP_POINTS: f32 = 30.0
+
+priv fn drip(seat: f32, wide: f32, time: f32) -> f32 {
+    let place = seat * DRIPS
+    let site = std.f32.floor(place + 0.5)
+    let off = std.f32.abs(place - site - 0.3 * std.f32.sin(site * 2.7)) / DRIPS / wide
+    if off > 1.0 { return 0.0 }
+    let beat = time * 0.016 + site * 0.37
+    let phase = beat - std.f32.floor(beat)
+    let long = if phase < 0.7 { phase / 0.7 } else { 1.0 - (phase - 0.7) / 0.3 }
+    long * long * DRIP_POINTS * (1.0 - off * off)
+}
+
+priv fn bulged(seat: f32, length: f32, time: f32) -> f32 {
+    let waves = std.f32.clamp(std.f32.round(length / 150.0), 2.0, 14.0)
+    let turn = std.f32.PI * 2.0
+    let slow = std.f32.sin(turn * (waves * seat - time * 0.030)) * 0.5 / (turn * waves)
+    let quick = std.f32.sin(turn * ((waves * 2.0 + 1.0) * seat + time * 0.017)) * 0.36 / (turn * (waves * 2.0 + 1.0))
+    seat + slow + quick
+}
+
+priv fn Fluid.target(f: Fluid, p: Drop, i: u64, course: Course, hand: Hand) -> Spot {
+    match course {
+        .Bead | .Gone => Spot { x: hand.x + 15.0, y: hand.y + 19.0 }
+        .Around { outline } => seated(outline, p, f.grain, f.time)
+        .Everywhere { outlines } => {
+            let home = std.num.min(p.home.to_u64(), outlines.len() - 1)
+            seated(outlines[home], p, f.grain, f.time)
+        }
+        .Torn { page, piece, stretch } => {
+            if i % 5 != 0 || stretch >= 1.0 && p.depth > 0.45 { return seated(piece, p, f.grain, f.time) }
+            let strand = std.f32.floor(p.seat * STRANDS) / STRANDS
+            let a = page.at(strand)
+            let b = piece.at(strand)
+            let part = if stretch < 1.0 { p.depth } else { 0.0 }
+            Spot { x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part }
+        }
+    }
+}
+
+priv fn seated(outline: Outline, p: Drop, grain: f32, time: f32) -> Spot {
+    let seat = bulged(p.seat + time * 0.0016, outline.length(), time)
+    let at = outline.at(seat)
+    let away = outline.outward(seat)
+    let out = (CLEAR + p.depth * SPREAD) * grain
+    if away.y < 0.75 { return Spot { x: at.x + away.x * out, y: at.y + away.y * out } }
+    let hang = drip(seat, 9.0 / std.f32.max(outline.length(), 1.0), time) * std.f32.clamp((p.depth - STAYS) / (1.0 - STAYS), 0.0, 1.0)
+    Spot { x: at.x + away.x * out, y: at.y + away.y * out + hang }
+}
+
+pub fn Fluid.rest(mut f: Fluid, course: Course, hand: Hand) {
+    if course is .Bead { f.wanted = BEAD_DROPS }
+    f.drops.truncate(f.wanted)
+    f.time = 0.0
+    for i in 0..f.drops.len() {
+        let p = f.drops[i]
+        let to = f.target(p, i, course, hand)
+        let turn = i.to_f32() * 2.3999632
+        let far = if course is .Bead { 3.2 * f.grain * std.f32.sqrt((i % BEAD_DROPS).to_f32() * 0.35 + 0.5) } else { 0.0 }
+        f.drops[i] = Drop { x: to.x + far * std.f32.cos(turn), y: to.y + far * std.f32.sin(turn), vx: 0.0, vy: 0.0, size: if course is .Gone { 0.0 } else { 1.0 }, ..p }
+    }
+}
+
+pub fn Fluid.step(mut f: Fluid, course: Course, hand: Hand, carry: Spot, ms: f32) {
+    let dt = std.f32.clamp(ms / FRAME_UNIT, 0.0, 0.7)
+    f.time += dt
+    let leaving = course is .Gone
+    if course is .Bead { f.wanted = BEAD_DROPS }
+    f.sort_into_cells()
+    f.press()
+    f.push_apart()
+    for i in 0..f.drops.len() {
+        let p = f.drops[i]
+        let is_left = course is .Torn { stretch, .. } && stretch >= 1.0 && i % 5 == 0 && p.depth <= 0.45
+        if course is .Torn { .. } && !is_left && i % 5 != 0 {
+            p.x += carry.x
+            p.y += carry.y
+        }
+        let to = f.target(p, i, course, hand)
+        let dx = to.x - p.x
+        let dy = to.y - p.y
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        let travel = std.f32.clamp((far - 7.0) / 46.0, 0.0, 1.0)
+        let haste = 0.85 + 0.35 * scatter(i * 5 + 2)
+        let pull = 0.05 + (0.8 * haste - 0.05) * travel
+        let brake = 0.35 + 1.6 * travel
+        let hx = p.x - hand.x
+        let hy = p.y - hand.y
+        let wake = std.f32.clamp(1.0 - (hx * hx + hy * hy) / 6400.0, 0.0, 1.0)
+        let flick = wake * wake * 0.1
+        p.vx += (p.ax + dx * pull - p.vx * brake) * dt + hand.dx * flick
+        p.vy += (p.ay + dy * pull + 0.05 - p.vy * brake) * dt + hand.dy * flick
+        let speed = std.f32.sqrt(p.vx * p.vx + p.vy * p.vy)
+        if speed > 90.0 {
+            p.vx = p.vx * 90.0 / speed
+            p.vy = p.vy * 90.0 / speed
+        }
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        let goal: f32 = if leaving || is_left || i >= f.wanted { 0.0 } else { 1.0 }
+        p.size += (goal - p.size) * std.f32.min(dt * 0.45, 1.0)
+        f.drops[i] = p
+    }
+    let last = f.drops.len()
+    while last > f.wanted && f.drops[last - 1].size < 0.04 { last -= 1 }
+    f.drops.truncate(last)
+}

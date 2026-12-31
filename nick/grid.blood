@@ -1,0 +1,99 @@
+namespace nick
+
+priv const LONGEST_CELL: i64 = 40
+
+priv const CELL_GAP: i64 = 24
+
+priv fn pieces_of(line: Line, gap: i64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let words: Vec<Word> = []
+    for w in line.words {
+        let last = words.len()
+        if last > 0 && is_far(words[last - 1].area, words[last - 1].text, w.area, w.text, gap) {
+            out.push(Line { room: line.room, ..Line.from_words(move words) })
+            words = []
+        }
+        words.push(w.clone())
+    }
+    if !words.is_empty() { out.push(Line { room: line.room, ..Line.from_words(move words) }) }
+    out
+}
+
+priv fn near(one: Line, two: Line) -> bool {
+    if !has_room(one.room, two.area, two.area.h / 2) || !has_room(two.room, one.area, one.area.h / 2) { return false }
+    let a = one.area
+    let b = two.area
+    let tall = std.num.max(a.h, b.h)
+    if std.num.min(a.h, b.h) * 9 < tall * 5 { return false }
+    if same_row(a, b) { return std.num.max(b.x - a.right(), a.x - b.right()) < tall * 10 }
+    std.num.max(b.y - a.bottom(), a.y - b.bottom()) * 10 < tall * 32 && overlap(a.x, a.right(), b.x, b.right()) > 0
+}
+
+priv fn spans_of(pieces: [Line], tall: i64) -> Vec<Span> {
+    let sorted = [Span { from: p.area.x, to: p.area.right() } for p in pieces]
+    sorted.sort_by { a, b => a.from.cmp(b.from) }
+    let out: Vec<Span> = []
+    for s in sorted {
+        let last = out.len()
+        if last > 0 && s.from - out[last - 1].to < tall / 2 { out[last - 1].to = std.num.max(out[last - 1].to, s.to) } else { out.push(Span { from: s.from, to: s.to }) }
+    }
+    out
+}
+
+priv fn edge_between(spans: [Span], i: u64, area_from: i64, area_to: i64) -> i64 {
+    if i == 0 { return area_from }
+    if i == spans.len() { return area_to }
+    (spans[i - 1].to + spans[i].from) / 2
+}
+
+priv fn grid_of(pieces: [Line]) -> Option<Vec<Cell>> {
+    let whole = Area { x: 0, y: 0, w: 0, h: 0 }
+    let tall: i64 = 1
+    let long: u64 = 0
+    for p in pieces {
+        whole = whole.joined(p.area)
+        tall = std.num.max(tall, p.area.h)
+        let letters: i64 = 0
+        for w in p.words { letters += char_count(w.text) + 1 }
+        if letters > LONGEST_CELL { long += 1 }
+    }
+    let rows = rows_of(Block { lines: [p.clone() for p in pieces], area: whole })
+    let columns = spans_of(pieces, tall)
+    if rows.len() < 3 || columns.len() < 3 || long * 10 > pieces.len() || pieces.len() * 10 < rows.len() * columns.len() * 6 { return .None }
+    let heights = [Span { from: r.area.y, to: r.area.bottom() } for r in rows]
+    let out: Vec<Cell> = []
+    for r in 0..rows.len() {
+        let top = edge_between(heights, r, whole.y, whole.bottom())
+        let bottom = edge_between(heights, r + 1, whole.y, whole.bottom())
+        for c in 0..columns.len() {
+            let left = edge_between(columns, c, whole.x, whole.right())
+            let right = edge_between(columns, c + 1, whole.x, whole.right())
+            let area = Area { x: left, y: top, w: right - left, h: bottom - top }
+            let words = [w.text.clone() for w in rows[r].words if area.contains(w.area.middle())]
+            out.push(Cell { text: std.text.join(words, " "), row: r, column: c, area })
+        }
+    }
+    .Some(out)
+}
+
+pub fn grids_in(lines: [Line], tables: [Vec<Cell>]) -> Vec<Vec<Cell>> {
+    let pieces: Vec<Line> = []
+    for line in lines { if !is_in_table(line, tables) { for p in pieces_of(line, CELL_GAP) { pieces.push(p.clone()) } } }
+    let group: Vec<u64> = [i for i in 0..pieces.len()]
+    for i in 0..pieces.len() {
+        for j in i + 1..pieces.len() {
+            let from = group[j]
+            let to = group[i]
+            if from == to || !near(pieces[i], pieces[j]) { continue }
+            for g in mut group { if g == from { g = to } }
+        }
+    }
+    let out: Vec<Vec<Cell>> = []
+    for id in 0..pieces.len() {
+        let picked = [pieces[i].clone() for i in 0..pieces.len() if group[i] == id]
+        if picked.len() < 6 { continue }
+        picked.sort_by { a, b => reading_order(a.area, b.area) }
+        if grid_of(picked) is .Some(cells) { out.push(cells) }
+    }
+    out
+}
