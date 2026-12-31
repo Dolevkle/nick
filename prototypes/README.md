@@ -12,8 +12,8 @@ Throwaway experiments that settled a question. Nothing here ships, and the gate 
 - `nick_icon.blood` draws six ideas for the icon. It runs in
   [Bloodshot](https://github.com/anomalyco/bloodshot), which pins an older Blood, so keep it in its own checkout.
   Copy the file to `src/examples/flagship/` there, build it with `./scripts/bloodshot build nick_icon`, and run
-  `./target/nick_icon --set idea=4 --size 1024x1024 --scale 1 --still E.png --at f0`. The ideas are 0 cut,
+  `./target/nick_icon --set idea=0 --size 1024x1024 --scale 1 --still A.png --at f0`. The ideas are 0 cut (ours),
   1 ring, 2 peel, 3 ice, 4 pointer and 5 letter.
-- `xcrun swift prototypes/icon/icon.swift E.png` turns a picture into `assets/AppIcon.icns` and `assets/icon.png`.
+- `xcrun swift prototypes/icon/icon.swift A.png` turns a picture into `assets/AppIcon.icns` and `assets/icon.png`.
 - `page.html` is the invented page in the README picture. Photograph it at 1200 by 700 points, then draw Nick over
   it with `bench film`.
