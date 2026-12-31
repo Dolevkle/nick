@@ -14,10 +14,11 @@ pub enum Grammar {
     Prose
 }
 
-priv const KINDS: [(str, Grammar); 21] = [
+priv const KINDS: [(str, Grammar); 22] = [
     (".blood", .Blood), (".m", .C), (".h", .C), (".c", .C), (".mm", .C), (".metal", .C), (".swift", .Swift),
     (".sh", .Shell), (".py", .Python), (".yml", .Yaml), (".yaml", .Yaml), (".gitignore", .Yaml), (".gitattributes", .Yaml),
     (".json", .Json), (".lock", .Json), (".html", .Markup), (".plist", .Markup), (".svg", .Markup), (".md", .Prose), (".mjs", .Script), (".txt", .Prose),
+    ("LICENSE", .Prose),
 ]
 
 pub fn grammar_of(path: str) -> Option<Grammar> {

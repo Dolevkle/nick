@@ -69,8 +69,8 @@ Each has a planted violation in `tools/gate/rules_tests.blood`.
 | The macOS layer never writes a file | `FrameToDisk` |
 | The macOS layer asks apps where things are, never what they say | `AppText` |
 | `AGENTS.md` stays under 8 KiB, its links work, and it cites symbols, not line numbers | `LongAgentGuide`, `BrokenLink`, `LineReference` |
-| The skill and CI use the Blood version we pin | `VersionDrift` |
-| The scan really read the repo | `MissingFile` |
+| The skill uses the Blood version we pin. CI reads the pin through `tools/setup.sh` | `VersionDrift` |
+| The scan really read the repo, and the licence files are there | `MissingFile` |
 
 `WildcardArm` exists because the built-in `wildcard_enum_match` only runs on the compiler's own code.
 

@@ -7,9 +7,7 @@ permissions:
 jobs:
   check:
     runs-on: macos-26
-    env:
-      BLOOD_VERSION: 0.0.28
     steps:
       - uses: actions/checkout@v4
-      - run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+      - run: tools/setup.sh
       - run: PATH="$HOME/.blood/bin:$PATH" blood run gate.main

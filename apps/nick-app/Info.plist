@@ -3,6 +3,8 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>app.nick</string>
 <key>CFBundleName</key><string>Nick</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Dolevkle. MIT License.</string>
 <key>CFBundleExecutable</key><string>nick</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>

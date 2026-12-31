@@ -27,6 +27,7 @@ Do not write comments. The gate refuses them. Put the why in [docs/design.md](do
 | `apps/nick-app` | The loop that joins the two | Only through `nick/mac` |
 | `tools/gate` | The check command and our source rules | Files and processes only |
 | `tools/bench` | Screens with known answers, and films of the overlay | Through `nick/mac` |
+| `assets` | The icon and the README picture. `prototypes/README.md` says how to remake them | Not code |
 | `prototypes` | Throwaway experiments. Never import from here | Not checked |
 
 Put a decision in `nick`, even a small one, so a test can reach it without a screen.
@@ -56,4 +57,5 @@ Put a decision in `nick`, even a small one, so a test can reach it without a scr
 [docs/study/README.md](docs/study/README.md) is the test with people who have never seen Nick.
 
 Blood is pinned in `workspace.blood`. It changes without backward compatibility, so an upgrade is its
-own change: move the pin, the skill and CI together. The gate refuses a mismatch.
+own change: move the pin and the skill together. The gate refuses a mismatch. `tools/setup.sh` and CI read
+the pin.

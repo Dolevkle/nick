@@ -1,0 +1,278 @@
+namespace bloodshot.nick_icon
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn len(x: f32, y: f32) -> f32 { std.f32.sqrt(x*x + y*y) }
+
+@derive(Copy, Eq)
+priv enum Part { CutTile, CutBlood, Card, Ring, Pool, Ice, Frozen, Arrow, Letter }
+
+@derive(Copy)
+priv struct Form { part: Part }
+
+priv fn stroke(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32, ra: f32, rb: f32) -> f32 {
+    let dx = bx - ax
+    let dy = by - ay
+    let u = ui.clamp01(((x - ax)*dx + (y - ay)*dy) / (dx*dx + dy*dy))
+    len(x - ax - dx*u, y - ay - dy*u) - (ra + (rb - ra)*u)
+}
+
+priv fn liquid(d: f32, z: f32, h: f32) -> f32 {
+    let q = d + h
+    if q > 0.0 { len(q, z) - h } else { std.f32.abs(z) - h }
+}
+
+priv fn bead(x: f32, y: f32, z: f32, cx: f32, cy: f32, r: f32, squash: f32) -> f32 {
+    let dz = z / squash
+    (std.f32.sqrt((x - cx)*(x - cx) + (y - cy)*(y - cy) + dz*dz) - r) * squash
+}
+
+priv fn slit(x: f32, y: f32, half: f32, wide: f32) -> f32 {
+    let c = 0.7071
+    let along = (x + y - 0.16) * c
+    let across = (y - 0.16 - x) * c
+    let r = (half*half + wide*wide) / (2.0*wide)
+    len(along, std.f32.abs(across) + r - wide) - r
+}
+
+priv fn slab(x: f32, y: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = std.f32.abs(x) - hx + r
+    let qy = std.f32.abs(y) - hy + r
+    len(high(qx, 0.0), high(qy, 0.0)) + low(high(qx, qy), 0.0) - r
+}
+
+priv fn arrow(x: f32, y: f32) -> f32 {
+    let xs: [f32; 7] = [-0.42, -0.42, -0.165, -0.005, 0.185, 0.03, 0.375]
+    let ys: [f32; 7] = [0.72, -0.40, -0.165, -0.545, -0.465, -0.09, -0.09]
+    let best: f32 = 100.0
+    let soft: f32 = 100.0
+    let inside = false
+    let j = 6u64
+    for i in 0..7u64 {
+        let ex = xs[j] - xs[i]
+        let ey = ys[j] - ys[i]
+        let wx = x - xs[i]
+        let wy = y - ys[i]
+        let u = ui.clamp01((wx*ex + wy*ey) / (ex*ex + ey*ey))
+        let edge = len(wx - ex*u, wy - ey*u)
+        soft = bloodshot.sdf_smin_cubic(soft, edge, 0.24)
+        best = low(best, edge)
+        if (ys[i] > y) != (ys[j] > y) && x < (xs[j] - xs[i])*(y - ys[i])/(ys[j] - ys[i]) + xs[i] { inside = !inside }
+        j = i
+    }
+    let deep = ui.clamp01(best / 0.12)
+    if inside { -(best + (soft - best)*deep) } else { best }
+}
+
+impl bloodshot.SdfField for Form {
+    fn dist(f: Form, p: bloodshot.V3) -> f32 {
+        let x = p.x
+        let y = p.y
+        let z = p.z
+        match f.part {
+            .CutTile => bloodshot.sdf_smax_cubic(z, -(slit(x, y, 0.84, 0.13) - z*0.55), 0.09)
+            .CutBlood => {
+                let gash = slit(x, y, 0.84, 0.125)
+                let run = stroke(x, y, -0.22, -0.16, -0.22, -0.50, 0.075, 0.10)
+                let flat = bloodshot.sdf_smin_cubic(gash, run, 0.16)
+                bloodshot.sdf_smin_cubic(liquid(flat, z, 0.12), bead(x, y, z, -0.22, -0.58, 0.20, 0.85), 0.14)
+            }
+            .Card => {
+                let d = slab(x, y - 0.06, 0.42, 0.34, 0.09)
+                let q = std.f32.abs(z - 0.17) - 0.035
+                len(high(d + 0.03, 0.0), high(q + 0.03, 0.0)) + low(high(d + 0.03, q + 0.03), 0.0) - 0.03
+            }
+            .Ring => {
+                let wave = 0.010*std.f32.sin(3.1*x + 1.7*y + 0.6) + 0.008*std.f32.sin(4.3*y - 2.2*x)
+                let band = std.f32.abs(slab(x, y - 0.06, 0.66, 0.58, 0.30)) - 0.085 - wave
+                let drip = stroke(x, y, 0.28, -0.50, 0.28, -0.74, 0.055, 0.092)
+                let tall = stroke(x, y, -0.16, -0.50, -0.16, -0.62, 0.05, 0.072)
+                let flat = bloodshot.sdf_smin_cubic(bloodshot.sdf_smin_cubic(band, drip, 0.18), tall, 0.18)
+                liquid(flat, z, 0.11)
+            }
+            .Pool => z - 0.05*std.f32.sin(4.0*x + 2.2*y + 1.2) - 0.035*std.f32.sin(5.5*y - 3.0*x + 1.0)
+            .Ice => bloodshot.sdf_round_box(v(x, y, z - 0.45), v(0.66, 0.66, 0.42), 0.16)
+            .Frozen => {
+                let u = ui.clamp01((y + 0.14) / 0.60)
+                let c = std.f32.cos(u*1.5708)
+                let below = low(y + 0.14, 0.0)
+                let above = high(y - 0.46, 0.0)
+                let around = std.f32.sqrt(x*x + (z - 0.45)*(z - 0.45) + below*below + above*above)
+                (around - 0.27*c*c - 0.012)*0.75
+            }
+            .Arrow => {
+                let ax = (x - 0.05)*1.1
+                let ay = (y + 0.045)*1.1
+                let body = arrow(ax, ay) - 0.075
+                let drip = stroke(ax, ay, -0.43, -0.38, -0.43, -0.60, 0.06, 0.085)
+                liquid(bloodshot.sdf_smin_cubic(body, drip, 0.12)/1.1, z, 0.19)
+            }
+            .Letter => {
+                let left = stroke(x, y, -0.38, -0.44, -0.38, 0.50, 0.125, 0.125)
+                let mid = stroke(x, y, -0.38, 0.50, 0.38, -0.44, 0.125, 0.125)
+                let right = stroke(x, y, 0.38, 0.50, 0.38, -0.44, 0.125, 0.125)
+                let drip = stroke(x, y, 0.38, -0.44, 0.38, -0.68, 0.07, 0.092)
+                let sides = bloodshot.sdf_smin_cubic(left, right, 0.05)
+                let flat = bloodshot.sdf_smin_cubic(bloodshot.sdf_smin_cubic(sides, mid, 0.10), drip, 0.10)
+                liquid(flat, z, 0.13)
+            }
+        }
+    }
+}
+
+priv fn model(part: Part, lo: bloodshot.V3, hi: bloodshot.V3) -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let cell: f32 = 0.0075
+    let made = bloodshot.sdf_mesh_field(Form { part }, bloodshot.SdfGrid {
+        min: lo, max: hi
+        nx: ((hi.x - lo.x)/cell).to_u32(), ny: ((hi.y - lo.y)/cell).to_u32(), nz: ((hi.z - lo.z)/cell).to_u32()
+        lipschitz: 2.4
+    })?
+    let mesh = move made.mesh
+    bloodshot.sdf_recompute_normals(mut mesh, Form { part }, 0.004)
+    mesh
+}
+
+priv fn curled(at: f32, radius: f32, corner: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let n = 240u64
+    let c: f32 = 0.7071
+    let start = corner - 3.0
+    for j in 0..n + 1 {
+        for i in 0..n + 1 {
+            let x = start + 3.0*i.to_f32()/n.to_f32()
+            let y = -start - 3.0*j.to_f32()/n.to_f32()
+            let s = (x - y)*c
+            let t = (x + y)*c
+            let over = s - at
+            let turn = high(over, 0.0)/radius
+            let limit: f32 = 2.75
+            let a = low(turn, limit)
+            let rest = (turn - a)*radius
+            let sin = std.f32.sin(a)
+            let cos = std.f32.cos(a)
+            let along = if over > 0.0 { at + radius*sin + rest*cos } else { s }
+            let z = radius*(1.0 - cos) + rest*sin
+            m.vertex(v((along + t)*c, (t - along)*c, z), v(-sin*c, sin*c, cos), i.to_f32()/n.to_f32(), j.to_f32()/n.to_f32())
+        }
+    }
+    let row = n + 1
+    for j in 0..n {
+        for i in 0..n {
+            let a = j*row + i
+            m.triangle(a, a + row, a + 1)
+            m.triangle(a + 1, a + row, a + row + 1)
+        }
+    }
+    m
+}
+
+@derive(Copy)
+pub struct Desk {
+    priv idea: u32
+    priv main: bloodshot.MeshId
+    priv blood: bloodshot.MeshId
+    priv panel: bloodshot.MeshId
+}
+
+priv fn expose(d: Desk, mut s: bloodshot.Scene3D) {
+    let eye = v(0.0, 0.0, 14.0)
+    let lens = bloodshot.Camera3D.photograph(eye, v(0.0, 0.0, 0.0), 14.0, 0.24, 1.68, 0.0)
+    let dark = d.idea == 3u32
+    s.begin(lens, bloodshot.Trace3D {
+        spp: 64u32, bounces: 10u32, sample_key: .Some(7u64), exposure: 1.18
+        environment: if dark { v(0.30, 0.36, 0.44) } else { v(0.42, 0.43, 0.46) }
+    })
+    let blood = bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), roughness: 0.03, ior: 1.38, transmission: 1.0
+        sigma_a: v(5.6, 70.0, 52.0), transparent_shadows: true
+    }
+    let white = bloodshot.Material3D {
+        albedo: v(0.86, 0.86, 0.87), roughness: 0.5, clearcoat: 0.3, coat_roughness: 0.22
+    }
+    let rest = bloodshot.Transform3D {}
+    let floor = bloodshot.Transform3D { x: v(8.0, 0.0, 0.0), y: v(0.0, 8.0, 0.0) }
+    match d.idea {
+        0 => { s.instance(d.main, rest, white); s.instance(d.blood, rest, blood) }
+        1 => {
+            s.instance(d.panel, floor, white)
+            s.instance(d.main, rest, bloodshot.Material3D { albedo: v(0.92, 0.92, 0.93), roughness: 0.4 })
+            s.instance(d.blood, rest, blood)
+        }
+        2 => { s.instance(d.main, rest, white); s.instance(d.blood, bloodshot.Transform3D.at(v(0.0, 0.0, -0.10)), bloodshot.Material3D {
+                albedo: v(0.24, 0.001, 0.004), roughness: 0.3, clearcoat: 1.0, coat_roughness: 0.03
+            }) }
+        3 => {
+            s.instance(d.panel, floor, bloodshot.Material3D { albedo: v(0.30, 0.52, 0.72), roughness: 0.5 })
+            s.instance(d.main, rest, bloodshot.Material3D {
+                albedo: v(1.0, 1.0, 1.0), roughness: 0.02, ior: 1.31, transmission: 1.0
+                sigma_a: v(0.30, 0.10, 0.05), transparent_shadows: true
+            })
+            s.instance(d.blood, rest, bloodshot.Material3D {
+                albedo: v(0.24, 0.001, 0.004), roughness: 0.25, clearcoat: 1.0, coat_roughness: 0.04
+            })
+        }
+        _ => { s.instance(d.panel, floor, white); s.instance(d.blood, rest, blood) }
+    }
+    let up = v(0.0, 1.0, 0.0)
+    let mid = v(0.0, 0.0, 0.0)
+    s.area_light(d.panel, v(-4.0, 5.0, 7.0), mid, up, 3.6, 3.0, v(1050.0, 1030.0, 1000.0))
+    s.area_light(d.panel, v(5.4, 4.6, 7.0), mid, up, 1.3, 4.2, v(330.0, 340.0, 360.0))
+}
+
+impl bloodshot.Painter for Desk {
+    fn draw(r: Desk, _sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("icon", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            expose(r, mut stage.scene3d)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade { log_contrast: 1.18 })
+        }
+    }
+}
+
+priv fn film(idea: u32) -> bloodshot.Scene<Desk> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let lo = v(-1.3, -1.3, -0.35)
+    let hi = v(1.3, 1.3, 0.35)
+    let panel = g.add(bloodshot.Mesh3D.panel())
+    let main = match idea {
+        0 => g.add(model(.CutTile, lo, hi)?)
+        1 => g.add(model(.Card, lo, hi)?)
+        2 => g.add(curled(-0.02, 0.26, 0.98))
+        3 => g.add(model(.Ice, v(-0.8, -0.8, -0.1), v(0.8, 0.8, 1.0))?)
+        _ => panel
+    }
+    let blood = match idea {
+        0 => g.add(model(.CutBlood, lo, hi)?)
+        1 => g.add(model(.Ring, lo, hi)?)
+        2 => g.add(model(.Pool, lo, hi)?)
+        3 => g.add(model(.Frozen, v(-0.6, -0.6, 0.0), v(0.6, 0.6, 0.9))?)
+        4 => g.add(model(.Arrow, lo, hi)?)
+        _ => g.add(model(.Letter, lo, hi)?)
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Still")
+    seq.seek(bloodshot.ms(100))
+    bloodshot.Scene<Desk> {
+        title: "Nick icon", duration_ns: bloodshot.ms(100), rig: Desk { idea, main, blood, panel }, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+priv fn bind(mut p: bloodshot.FilmParams) -> Result<u32, bloodshot.Error> {
+    try {
+        let idea = p.float(bloodshot.FloatParam {
+            name: "idea", domain: .Look, initial: 0.0, min: 0.0, max: 5.0, help: "Which icon to draw"
+        })?
+        .Ok((idea + 0.5).to_u32())
+    } catch { e => .Err(e) }
+}
+
+priv fn build(idea: u32) -> Result<bloodshot.Scene<Desk>, bloodshot.Error> {
+    try { .Ok(film(idea)?) } catch { e => .Err(e) }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        bloodshot.run_parametric_cli(std.os.args(), bind, build)
+    }
+}

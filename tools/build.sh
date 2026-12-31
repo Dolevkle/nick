@@ -7,12 +7,13 @@ swift=nick/mac/native/read.swift
 mkdir -p "$(dirname "$app")" "$lib"
 new=$(mktemp -d "$(dirname "$app")/building.XXXXXX")
 trap 'rm -rf "$new"' EXIT
-mkdir -p "$new/Nick.app/Contents/MacOS"
+mkdir -p "$new/Nick.app/Contents/MacOS" "$new/Nick.app/Contents/Resources"
 if [ ! -f "$lib/libnickread.a" ] || [ "$swift" -nt "$lib/libnickread.a" ]; then
   xcrun swiftc -O -parse-as-library -emit-library -static -swift-version 6 -target arm64-apple-macos26.0 \
     -module-name NickRead "$swift" -o "$lib/libnickread.a"
 fi
 cp apps/nick-app/Info.plist "$new/Nick.app/Contents/Info.plist"
+cp assets/AppIcon.icns LICENSE THIRD-PARTY.md "$new/Nick.app/Contents/Resources/"
 blood build nick_app.main --release -o "$new/Nick.app/Contents/MacOS/nick"
 tools/sign.sh "$new/Nick.app"
 if [ -d "$app" ]; then mv "$app" "$new/old.app"; fi
