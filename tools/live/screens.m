@@ -54,6 +54,8 @@ static void lead_with(NSScreen *screen) {
 
 static void after(double seconds, dispatch_block_t work) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, seconds * NSEC_PER_SEC), dispatch_get_main_queue(), work); }
 
+static CGVirtualDisplay *guest;
+
 int main(int count, char **words) {
   @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -67,6 +69,10 @@ int main(int count, char **words) {
       }
       [kept addObject:display];
     }
+    signal(SIGUSR1, SIG_IGN);
+    dispatch_source_t plug = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(plug, ^{ guest = guest ? nil : made(atoi(words[1]) + 1); });
+    dispatch_resume(plug);
     NSUInteger lead = atoi(words[2]);
     after(2, ^{
       if (lead > 0 && lead < NSScreen.screens.count) lead_with(NSScreen.screens[lead]);

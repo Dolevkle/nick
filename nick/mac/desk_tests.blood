@@ -270,6 +270,40 @@ test "a screen that is still being read holds up a drag from itself, not from an
     } }
 }
 
+test "a drag that starts before the text is read goes on once it is, unless the button came up" (seed: u64) {
+    provide { std.sys.Host, std.mem.Arena } { provide { Mac } {
+        let broken = on_desk(seed, { d, post, t =>
+            let w = Walk {}
+            for _ in 0..6u64 {
+                d.handle(event(.KeyDown, d.session.turn), post)?
+                let turn = d.session.turn
+                let is_before_picture = t.bool()
+                let is_elsewhere = t.pick(4) == 0
+                let pull = event(.Pulled, turn)
+                if is_elsewhere { pull = Happening { x: 500.0, y: 400.0, ..pull } }
+                if is_before_picture { d.handle(pull, post)? }
+                d.handle(event(.Captured, turn), post)?
+                if !is_before_picture { d.handle(pull, post)? }
+                wait(mut d, post, t.pick(4))?
+                let is_let_go = t.pick(3) == 0
+                if is_let_go { d.handle(Happening { ms: 0.0, ..event(if t.bool() { .DragEnded } else { .Checked }, turn) }, post)? }
+                w.expect(d.session.is_covering(), "the freeze stays while the drag waits")
+                bring(mut d, post, .Page { page: page_on(0, turn, "hello"), figures: [], pass: .Quick, knows_layout: false })?
+                w.expect((Mac.held() & DRAGGING != 0) == (!is_let_go && !is_elsewhere), "a held drag goes on, a dropped one does not")
+                if is_elsewhere && !is_let_go {
+                    d.handle(event(.ObjectsFound, turn), post)?
+                    w.expect(d.session.is_covering() && Mac.held() & DRAGGING == 0, "a drag from an empty place gives nothing")
+                }
+                d.handle(event(.Escaped, turn), post)?
+                d.handle(event(.DragEnded, turn), post)?
+                wait(mut d, post, FALL_TICKS)?
+            }
+            w.broken.clone()
+        })?
+        assert std.text.join(broken, "\n") == ""
+    } }
+}
+
 test "scrolling down gives a smaller piece or none, and scrolling back up ends where it began" (seed: u64) {
     provide { std.sys.Host, std.mem.Arena } { provide { Mac } {
         let broken = on_desk(seed, { d, post, t =>

@@ -133,17 +133,14 @@ pub fn Desk.handle(mut d: Desk, e: Happening, post: Post) needs { Mac, std.sys.F
         }
         .Pulled => {
             d.look(e)
-            if d.is_searched() && d.can_take() { d.advance(.Pulled, e)? } else if d.session.is_covering() {
-                let is_early = d.search() != .Everything
-                d.note(if is_early { .EarlyPull } else { .EmptyPull })
-                d.tell(if is_early { .TooEarly } else { .Empty }, e)?
-            }
+            if d.session.is_covering() && (d.search() == .Nothing || !d.can_take()) { d.note(if d.search() == .Everything { .EmptyPull } else { .EarlyPull }) }
+            d.advance(.Pulled { found: d.can_take() }, e)?
         }
         .Sized => {
             if d.choice.can_narrow { d.resize(e) }
         }
         .DragEnded => {
-            d.note(.Dropped { is_taken: e.button != 0 })
+            if d.session.phase == .Dragging { d.note(.Dropped { is_taken: e.button != 0 }) }
             d.advance(.DragEnded, e)?
         }
         .Interrupted => d.advance(.Interrupted, e)?
@@ -346,17 +343,21 @@ priv fn Desk.advance(mut d: Desk, event: nick.Event, e: Happening) needs { Mac, 
             }
             .Wait => {
                 d.early = .Some(e)
-                d.tell(.Waiting, e)?
+                d.tell(if e.named() == .Some(.Pulled) { .Holding } else { .Waiting }, e)?
             }
             .Retry => {
-                if d.early is .Some(click) {
+                if d.early is .Some(was) {
                     d.early = .None
-                    d.look(click)
-                    d.advance(.Picked { found: d.can_take() }, click)?
+                    d.look(was)
+                    d.advance(if was.named() == .Some(.Pulled) { .Pulled { found: d.can_take() } } else { .Picked { found: d.can_take() } }, was)?
                 }
             }
+            .GiveUp => {
+                d.early = .None
+                d.tell(.TooEarly, e)?
+            }
             .Miss => {
-                d.note(.EmptyClick)
+                if event is .Picked { .. } { d.note(.EmptyClick) }
                 d.tell(.Empty, e)?
             }
             .Lift => { if !d.lift(e) { d.advance(.DragEnded, e)? } }
@@ -385,7 +386,7 @@ priv fn why_left(event: nick.Event) -> Option<nick.Leave> {
         .Escaped => .Some(.Escape)
         .Interrupted => .Some(.Elsewhere)
         .Checked { typing, .. } => .Some(if typing { .Typing } else { .Alone })
-        .Captured { .. } | .CaptureFailed { .. } | .Searched { .. } | .Settled { .. } | .Picked { .. } | .Pulled | .DragEnded => .None
+        .Captured { .. } | .CaptureFailed { .. } | .Searched { .. } | .Settled { .. } | .Picked { .. } | .Pulled { .. } | .DragEnded => .None
     }
 }
 

@@ -27,6 +27,14 @@ grep '^screen' "$out/screens.log"
 "$out/target" "$out/page" "${2:-0}" >"$out/target.log" & target=$!
 NICK_TRACE=1 NICK_LOG="$PWD/$out/timing.log" NICK_PASTEBOARD=nick-live "$app/Contents/MacOS/nick" 2>"$out/nick.log" & nick=$!
 for _ in $(seq 30); do grep -q '^ready' "$out/nick.log" && break; sleep 1; done
-"$out/drive" $nick $(sed -n 's/^origin //p' "$out/target.log")
+origin=$(sed -n 's/^origin //p' "$out/target.log")
+"$out/drive" $nick $origin >"$out/drive.log" || { cat "$out/drive.log"; exit 8; }
 "$out/paste" nick-live >"$out/pasted.txt"
-/usr/bin/python3 tools/live/judge.py "$out"
+failed=0
+/usr/bin/python3 tools/live/judge.py "$out" || failed=$?
+[ $failed != 8 ] || exit 8
+kill $nick
+NICK_TRACE=1 NICK_PASTEBOARD=nick-live "$app/Contents/MacOS/nick" 2>"$out/plug.log" & nick=$!
+for _ in $(seq 60); do grep -q 'alphabets ready' "$out/plug.log" && break; sleep 1; done
+"$out/drive" $nick $origin $screens "$out/plug.log" || failed=1
+exit $failed

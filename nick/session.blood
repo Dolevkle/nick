@@ -4,10 +4,13 @@ namespace nick
 pub enum Search { Nothing, Words, Everything }
 
 @derive(Copy, Eq, Show)
+pub enum Asked { Nothing, Copy, Lift }
+
+@derive(Copy, Eq, Show)
 pub enum Phase {
     Idle
-    Capturing { asked: bool }
-    Frozen { search: Search, asked: bool }
+    Capturing { asked: Asked }
+    Frozen { search: Search, asked: Asked }
     Dragging
 }
 
@@ -26,7 +29,7 @@ pub enum Event {
     Searched { turn: u64 }
     Settled { turn: u64 }
     Picked { found: bool }
-    Pulled
+    Pulled { found: bool }
     DragEnded
     Interrupted
     Checked { button: bool, typing: bool, still_ms: f64 }
@@ -42,6 +45,7 @@ pub enum Command {
     Retry
     Miss
     Lift
+    GiveUp
     Uncover
     Forget { turn: u64 }
     LetGo
@@ -63,13 +67,7 @@ pub fn Session.step(mut s: Session, event: Event, mut out: Vec<Command>) {
         .Searched { turn } => { if turn == s.turn && s.phase is .Frozen { search, asked } && search != .Everything { s.learn(.Words, asked, mut out) } }
         .Settled { turn } => { if turn == s.turn && s.phase is .Frozen { search: .Words, asked } { s.learn(.Everything, asked, mut out) } }
         .Picked { found } => s.pick(found, mut out)
-        .Pulled => {
-            if s.phase is .Frozen { search, .. } && search != .Nothing {
-                out.push(.Lift)
-                s.leave(mut out)
-                s.phase = .Dragging
-            }
-        }
+        .Pulled { found } => s.pull(found, mut out)
         .DragEnded => s.drop_piece(mut out)
         .Checked { button, typing, still_ms } => {
             if typing || still_ms >= LONGEST_REST_MS { s.leave(mut out) }
@@ -89,7 +87,7 @@ priv fn Session.press(mut s: Session, mut out: Vec<Command>) {
     match s.phase {
         .Idle => {
             s.turn += 1
-            s.phase = .Capturing { asked: false }
+            s.phase = .Capturing { asked: .Nothing }
             out.push(.Cover)
             out.push(.Capture { turn: s.turn })
         }
@@ -98,24 +96,35 @@ priv fn Session.press(mut s: Session, mut out: Vec<Command>) {
     }
 }
 
-priv fn Session.pick(mut s: Session, found: bool, mut out: Vec<Command>) {
+priv fn Session.pick(mut s: Session, found: bool, mut out: Vec<Command>) { if s.is_ready(.Copy, found, mut out) { out.push(.Copy) } }
+
+priv fn Session.pull(mut s: Session, found: bool, mut out: Vec<Command>) {
+    if !s.is_ready(.Lift, found, mut out) { return }
+    out.push(.Lift)
+    s.leave(mut out)
+    s.phase = .Dragging
+}
+
+priv fn Session.is_ready(mut s: Session, asked: Asked, found: bool, mut out: Vec<Command>) -> bool {
     match s.phase {
         .Capturing { .. } => {
-            s.phase = .Capturing { asked: true }
+            s.phase = .Capturing { asked }
             out.push(.Wait)
+            false
         }
         .Frozen { search, .. } => {
             let is_early = search == .Nothing || (search == .Words && !found)
-            s.phase = .Frozen { search, asked: is_early }
-            out.push(if is_early { .Wait } else if found { .Copy } else { .Miss })
+            s.phase = .Frozen { search, asked: if is_early { asked } else { .Nothing } }
+            if is_early { out.push(.Wait) } else if !found { out.push(.Miss) }
+            found && !is_early
         }
-        .Idle | .Dragging => {}
+        .Idle | .Dragging => false
     }
 }
 
-priv fn Session.learn(mut s: Session, search: Search, asked: bool, mut out: Vec<Command>) {
-    s.phase = .Frozen { search, asked: false }
-    if asked { out.push(.Retry) }
+priv fn Session.learn(mut s: Session, search: Search, asked: Asked, mut out: Vec<Command>) {
+    s.phase = .Frozen { search, asked: .Nothing }
+    if asked != .Nothing { out.push(.Retry) }
 }
 
 priv fn Session.leave(mut s: Session, mut out: Vec<Command>) {
@@ -126,8 +135,19 @@ priv fn Session.leave(mut s: Session, mut out: Vec<Command>) {
 }
 
 priv fn Session.drop_piece(mut s: Session, mut out: Vec<Command>) {
-    if s.phase is .Dragging {
-        out.push(.LetGo)
-        s.phase = .Idle
+    match s.phase {
+        .Dragging => {
+            out.push(.LetGo)
+            s.phase = .Idle
+        }
+        .Capturing { asked: .Lift } => {
+            out.push(.GiveUp)
+            s.phase = .Capturing { asked: .Nothing }
+        }
+        .Frozen { search, asked: .Lift } => {
+            out.push(.GiveUp)
+            s.phase = .Frozen { search, asked: .Nothing }
+        }
+        .Idle | .Capturing { .. } | .Frozen { .. } => {}
     }
 }

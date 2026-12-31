@@ -14,9 +14,9 @@ extern bool nick_settle_reader(CGImageRef image, intptr_t words);
 extern void nick_read_page(CGImageRef image, void *context, NickPageDone done);
 
 static const NSUInteger RIGHT_OPTION = 0x40;
-static const double PULL_POINTS = 4, HANG_SECONDS = 3, COOL_SECONDS = 20, SCROLL_POINTS = 24, LONGEST_CAPTURE_SECONDS = 1.5, KEYS_SECONDS = 0.25, APPROVAL_SECONDS = 2;
+static const double PULL_POINTS = 4, HANG_SECONDS = 3, COOL_SECONDS = 20, SCROLL_POINTS = 24, LONGEST_CAPTURE_SECONDS = 1.5, KEYS_SECONDS = 0.25, KEY_CLOCK_SECONDS = 0.5, APPROVAL_SECONDS = 2;
 static const int64_t SHARP_SCALE = 2;
-static const CGFloat MENU_ICON_SIDE = 20;
+static const CGFloat MENU_ICON_SIDE = 18;
 static const NSUInteger OTHER_KEYS = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagShift;
 static const unsigned short ESCAPE = 53, ARROW_DOWN = 125, ARROW_UP = 126, FIRST_MODIFIER = 54, LAST_MODIFIER = 63;
 
@@ -103,7 +103,7 @@ static void learned(void *context, const int32_t *marks, intptr_t marks_count, c
   _Atomic BOOL ticking;
   EventHotKeyRef escapes[2];
   BOOL shown, wet, held, covering, dragging, forgetting, trace, stale;
-  double pressed, left, keyAt, downAt, upAt, coveredAt, ticked, frozen;
+  double pressed, left, keyAt, downAt, upAt, coveredAt, ticked, frozen, arrowAt;
   _Atomic double alive, beat;
   _Atomic BOOL idle;
 }
@@ -154,7 +154,9 @@ static Place place_of(NSScreen *screen) {
   return (Place){.id = display, .x = bounds.origin.x, .y = bounds.origin.y, .width = bounds.size.width, .height = bounds.size.height, .scale = screen.backingScaleFactor};
 }
 
-static CGPoint flipped(NSPoint at) { return CGPointMake(at.x, NSScreen.screens[0].frame.size.height - at.y); }
+static double lead_height(void) { return CGDisplayBounds(CGMainDisplayID()).size.height; }
+
+static CGPoint flipped(NSPoint at) { return CGPointMake(at.x, lead_height() - at.y); }
 
 static CGPoint pointer(void) { return flipped(NSEvent.mouseLocation); }
 
@@ -183,9 +185,11 @@ static void say(Kind kind, uint64_t turn, uint32_t display) {
 
 static BOOL key_down(void) { return (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & RIGHT_OPTION) != 0; }
 
+static BOOL is_down(CGKeyCode code) { return CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, code); }
+
 static BOOL is_letter_down(void) {
   for (CGKeyCode code = 0; code < 128; code++)
-    if ((code < FIRST_MODIFIER || code > LAST_MODIFIER) && CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, code)) return YES;
+    if (code != ARROW_UP && code != ARROW_DOWN && (code < FIRST_MODIFIER || code > LAST_MODIFIER) && is_down(code)) return YES;
   return NO;
 }
 
@@ -253,6 +257,7 @@ static void leave_now(Kind kind) {
 
 static void resize(uint32_t way) {
   CGPoint at = pointer();
+  if (host->trace) fprintf(stderr, "sized at %.3f\n", now());
   push((Happening){.kind = KindSized, .turn = host->turn, .x = at.x, .y = at.y, .button = way});
 }
 
@@ -265,10 +270,13 @@ static void resize(uint32_t way) {
   return YES;
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-  return host->covering;
+  if (!host->covering) return NO;
+  [self keyDown:event];
+  return YES;
 }
 - (void)keyDown:(NSEvent *)event {
   if (!host->covering) return;
+  host->arrowAt = event.keyCode == ARROW_DOWN || event.keyCode == ARROW_UP ? event.timestamp : 0;
   if (event.keyCode == ESCAPE) leave_now(KindEscaped);
   else if (host->held) [host check];
   if (event.keyCode == ARROW_DOWN) resize(1);
@@ -303,8 +311,11 @@ static void resize(uint32_t way) {
   push((Happening){.kind = KindPulled, .turn = host->turn, .x = from.x, .y = from.y});
 }
 - (void)mouseUp:(NSEvent *)event {
-  if (moved) return;
   CGPoint at = flipped(start);
+  if (moved) {
+    if (!host->dragging) push((Happening){.kind = KindDragEnded, .turn = host->turn, .x = at.x, .y = at.y});
+    return;
+  }
   push((Happening){.kind = KindClicked, .turn = host->turn, .x = at.x, .y = at.y});
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
@@ -644,8 +655,19 @@ static void warmed(void *context, const int32_t *marks, intptr_t marks_count, co
   });
 }
 
+- (BOOL)hasKeys {
+  for (Pane *pane in panes)
+    if (pane->panel.isKeyWindow) return YES;
+  return NO;
+}
+
+- (BOOL)isArrow:(double)typed {
+  return covering && [self hasKeys] && (is_down(ARROW_UP) || is_down(ARROW_DOWN) || (typed <= arrowAt && arrowAt - typed < KEY_CLOCK_SECONDS));
+}
+
 - (BOOL)isTyping {
   double typed = now() - CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventKeyDown);
+  if ([self isArrow:typed]) return held && is_letter_down();
   return (held && is_letter_down()) || (downAt > 0 && typed > downAt && (held || typed < upAt));
 }
 
@@ -708,8 +730,7 @@ static void warmed(void *context, const int32_t *marks, intptr_t marks_count, co
 }
 
 - (void)takeKeys {
-  for (Pane *pane in panes)
-    if (pane->panel.isKeyWindow) return;
+  if ([self hasKeys]) return;
   [panes.firstObject->panel makeKeyWindow];
 }
 
@@ -917,6 +938,7 @@ static void give_up(uint64_t turn) {
 
 static void captured(uint64_t turn, uint32_t index, CVPixelBufferRef pixels) {
   Pane *pane = pane_at(index);
+  if (!pane) return;
   BOOL is_first = YES;
   for (Pane *other in host->panes) is_first &= other->pixels == NULL;
   [pane forget];
@@ -933,7 +955,8 @@ static void captured(uint64_t turn, uint32_t index, CVPixelBufferRef pixels) {
 static void take(uint64_t turn, NSArray<NSNumber *> *order, NSArray<SCRunningApplication *> *own) {
   if (turn != host->turn || !host->covering || order.count == 0) return;
   uint32_t index = order[0].unsignedIntValue;
-  Pane *pane = host->panes[index];
+  Pane *pane = pane_at(index);
+  if (!pane) return;
   SCDisplay *display = nil;
   for (SCDisplay *known in host->content.displays)
     if (known.displayID == pane->display) display = known;
@@ -1388,7 +1411,7 @@ bool nick_copy(void) {
 static bool nick_lift_now(void) {
   NSPasteboardItem *item = offered();
   if (host->still) return host->dragging = YES;
-  if (!host->source || !host->press) return false;
+  if (!host->source || !host->press || !(NSEvent.pressedMouseButtons & 1)) return false;
   host->dragging = YES;
   NSDraggingItem *dragged = [[NSDraggingItem alloc] initWithPasteboardWriter:item];
   NSPoint at = [host->source convertPoint:host->press.locationInWindow fromView:nil];
@@ -1405,12 +1428,26 @@ bool nick_lift(void) {
   return answer;
 }
 
+static NSImage *menu_icon(void) {
+  static const NSPoint MARK[] = {
+    {1.4, 11.6}, {4.8, 7.0}, {9.6, 2.8}, {16.6, 0.6}, {14.0, 5.0}, {11.2, 7.7}, {7.9, 9.6}, {7.9, 11.4}, {9.7, 12.3}, {9.7, 14.4}, {9.7, 16.1}, {8.3, 17.5},
+    {6.6, 17.5}, {4.9, 17.5}, {3.5, 16.1}, {3.5, 14.4}, {3.5, 12.5}, {5.2, 12.0}, {5.3, 10.6}, {4.0, 11.0}, {2.7, 11.3}, {1.4, 11.6},
+  };
+  NSImage *icon = [NSImage imageWithSize:NSMakeSize(MENU_ICON_SIDE, MENU_ICON_SIDE) flipped:YES drawingHandler:^(NSRect all) {
+    NSBezierPath *mark = [NSBezierPath bezierPath];
+    [mark moveToPoint:MARK[0]];
+    for (size_t i = 1; i < sizeof MARK / sizeof *MARK; i += 3) [mark curveToPoint:MARK[i + 2] controlPoint1:MARK[i] controlPoint2:MARK[i + 1]];
+    [mark fill];
+    return YES;
+  }];
+  icon.template = YES;
+  icon.accessibilityDescription = @"Nick";
+  return icon;
+}
+
 static void nick_say_now(const char *line) {
   if (!host->status) return;
-  NSImage *icon = [[NSImage imageNamed:NSImageNameApplicationIcon] copy];
-  icon.size = NSMakeSize(MENU_ICON_SIDE, MENU_ICON_SIDE);
-  icon.accessibilityDescription = @"Nick";
-  host->status.button.image = icon;
+  host->status.button.image = menu_icon();
   host->status.button.imagePosition = NSImageOnly;
   host->note.title = @(line);
 }
@@ -1521,7 +1558,7 @@ static void nick_hint_now(NSString *line, double x, double y, double seconds, bo
   host->hintView.asksPermission = asks_permission;
   host->hintPanel.ignoresMouseEvents = !asks_permission;
   NSSize size = host->hintView.fittingSize;
-  NSPoint middle = NSMakePoint(x, NSScreen.screens[0].frame.size.height - y);
+  NSPoint middle = NSMakePoint(x, lead_height() - y);
   NSRect room = NSScreen.mainScreen.frame;
   for (NSScreen *screen in NSScreen.screens)
     if (NSPointInRect(middle, screen.frame)) room = screen.frame;

@@ -121,6 +121,11 @@ each piece of text with its nearest neighbor to the right, up to four in a row, 
 joined number must pass the card checksum. Below, one half must hold at least 8 digits, so a column of four-digit
 numbers stays as it is. On 330 saved screens this hid nothing more than before.
 
+An address or a card can also break over two lines of one paragraph. `Secrets.scan` joins the lines again when the
+first half looks cut, for example when it ends in a sign or in half a name. On three made-up screens with such breaks, read
+by the real reader, an older Nick let out 3 of 9 details on two of them. Now it is 0 of 9 on each. A detail that is
+hidden in several places counts once in the message.
+
 **Sleeping apps.** Chrome and Electron apps keep their list empty until someone asks. Nick asks when such an app comes
 to the front, not at the freeze, because the answer takes 2 to 3 seconds. In a test page the median update stayed at
 16 ms and the slowest went from 16 to between 22 and 26 ms. VS Code, Cursor and Windsurf are never asked, because they
@@ -145,10 +150,13 @@ The overlay takes clicks from the moment the key goes down, before the picture i
 keyboard after the first frozen frame, so nothing slows the freeze and typing cannot reach the app underneath.
 A hot key catches Esc until the freeze ends. Nick used to drop it as soon as it had the keyboard, and an Esc already
 on its way was then lost, 2 times in 93. A letter typed in that first tenth of a second still reaches the app.
+macOS sends arrow keys to a window as shortcuts and not as typing, so the overlay has to pass them on itself. The clock that
+says when a key was last pressed is rounded down to half a second, so Nick compares it with that much slack.
 Every session has a number, and a result carrying an old number is thrown away.
 
 Reading finishes in two steps, `Words` and then `Everything`. A click before its item is found is kept, and
-answered as soon as a step finds something there, or finds that nothing is.
+answered as soon as a step finds something there, or finds that nothing is. A drag that starts too early waits in the
+same way. While the button is down, the piece lifts as soon as its text is ready. Letting go first cancels it.
 
 `nick/session_model_tests.blood` describes the same session a second time, separately. `verify` visits all
 of the more than 1,000 states it can reach, proves the promises, and replays every edge on the real `Session`.
@@ -275,6 +283,16 @@ event arrives after a short tap has ended, and Nick once missed 2 of 27 taps tha
 | Keep a screen recording running all day | 20 to 27 ms | 28 to 33 ms | Always recording, with the menu bar mark |
 
 Use one picture. Proposed limits: median 100 ms, slowest 150 ms.
+
+macOS's own capture is what limits this. Nick asks for the picture 2 to 3 ms after the key goes down and draws it about
+6 ms after it arrives. These are the other ways to take one picture, raced alone on the same screen.
+
+| Call | Median | Why not |
+|---|---|---|
+| The one Nick uses | 57 to 85 ms | |
+| `captureImageInRect` | 32 to 47 ms | It puts the mouse pointer into the picture |
+| `captureScreenshotWithRect`, no pointer | 61 to 94 ms | It is no faster |
+| `CGWindowListCreateImage` | 17 to 29 ms | Apple removed it from the SDK |
 
 **Several displays.** macOS takes pictures one after the other. Each of two screens took about 57 ms alone, and both
 together 105 ms. Nick used to wait for all of them. Now it takes the screen under the pointer first, shows it, and
@@ -445,6 +463,9 @@ The numbers before come from a quarter of the screens. Sentences missed their go
 - Without the Accessibility permission, whole things on crowded web pages are right much less often.
 - Without that permission, a part of a thing on a web page is reached with one scroll about half the time.
 - A card number split into three or more far lines, or with other text between its halves, is not found.
+- An address that breaks before the @ can keep its first half when that half is a plain word, such as `jane` above
+  `smith@example.com`. The end of a domain can also stay when the part before the break already looks whole.
+- Card numbers written with digits other than 0 to 9 are not found.
 - When boxes from an app cut through a line of text, a scroll can still skip a word at the edge.
 - A program that already runs as you can read Nick's signing key and pass as Nick. An Apple developer certificate would
   narrow that, and is also needed to give Nick to other people.
@@ -455,8 +476,6 @@ The numbers before come from a quarter of the screens. Sentences missed their go
 - Two overlapping windows with the same background color are read as one. A visible change of color is what
   `wall` looks for, since a thin line also appears inside code editors.
 - Apple's mask can take a shelf along with the shoe that stands on it.
-- On a screen that is not sharp, a drag in the first 1.2 s after the freeze can come too early, because its text is not
-  ready. With four screens it takes about 1.5 s. `tools/live.sh` fails there.
 - A code window on top of dense text of the same kind, on a screen that is not sharp, can come out half wrong.
 - Apple's reader sometimes gives a Cyrillic letter that looks like a Latin one, mostly on screens that are not sharp.
 - A bracket that both readings get wrong stays wrong when no matching bracket shows its shape.

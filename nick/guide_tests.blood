@@ -16,7 +16,7 @@ priv fn draw_told(mut t: std.Tape) -> Told {
         2 => .Moved { on: .Some(draw_item(mut t)), size: SIZES[t.pick(SIZES.len())] }
         3 => .Rested { ms: t.pick(4000).to_f64() }
         4 => .Searched
-        _ => .Said { hint: [Hint.Waiting, .Empty, .TooEarly, .Copied { hidden: t.pick(4) }][t.pick(4)] }
+        _ => .Said { hint: [Hint.Waiting, .Holding, .Empty, .TooEarly, .Copied { hidden: t.pick(4) }][t.pick(5)] }
     }
 }
 
@@ -48,12 +48,12 @@ priv fn hinted(story: [Told]) -> Hint {
             .Moved { on, size } => {
                 aim = if on is .Some(item) { .Take { kind: item.kind, size: if item.part is .Cell { .. } { .Word } else if item.part is .Row { .. } { .Line } else { size }, can_narrow: true } } else { .Point }
                 bare = 0.0
-                if left <= 0.0 && said != .Waiting { said = .Quiet }
+                if left <= 0.0 && said != .Waiting && said != .Holding { said = .Quiet }
             }
             .Rested { ms } => {
                 left -= ms
                 if aim == .Point { bare += ms }
-                if left <= 0.0 && said != .Waiting && !(said is .Copied { .. }) { said = .Quiet }
+                if left <= 0.0 && said != .Waiting && said != .Holding && !(said is .Copied { .. }) { said = .Quiet }
             }
             .Searched => { is_searched = true }
             .Said { hint } => {
@@ -83,7 +83,7 @@ test "while the screen is frozen every hint that waits for the person says how t
         match g.hint() {
             .Point | .Empty | .Take { .. } => line.contains("Esc to leave")
             .Copied { hidden } => line.contains("Esc") && line.contains("⌘V") && (hidden == 0 || line.contains("$hidden private detail"))
-            .Waiting | .TooEarly => line.contains("Still reading")
+            .Waiting | .Holding | .TooEarly => line.contains("Still reading")
             .Quiet | .Welcome | .NotAllowed | .NoPicture => false
         }
     }

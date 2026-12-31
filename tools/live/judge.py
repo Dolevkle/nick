@@ -2,7 +2,7 @@ import re
 import sys
 
 folder = sys.argv[1]
-nick, target, pasted, notes = (open(f"{folder}/{name}").read() for name in ("nick.log", "target.log", "pasted.txt", "timing.log"))
+nick, target, pasted, notes, drive = (open(f"{folder}/{name}").read() for name in ("nick.log", "target.log", "pasted.txt", "timing.log", "drive.log"))
 page = open("tools/live/page.html").read()
 code = page.split("<pre id=code>")[1].split("</pre>")[0]
 failed = False
@@ -51,9 +51,9 @@ if notes.count("left elsewhere"):
 
 check("crashes", nick.count("blood crash"), "blood crash" not in nick)
 taps = notes.count("key-down")
-check("taps heard, four of them while Nick was held up", taps, taps == 29)
+check("taps heard, four of them while Nick was held up", taps, taps == 31)
 
-drop = re.search(r"drop picture (\d+) file (\d+)", target)
+drops = re.findall(r"drop picture (\d+) file (\d+)", target)
 
 is_sharp = "sharpness 2" in target
 extra = int(re.search(r"displays (\d+)", target)[1]) - 1
@@ -73,11 +73,13 @@ def stalls(log):
     return [float(n) for n in re.findall(r"late frame ([\d.]+)", log) if float(n) > 40]
 
 
-pointing, _, dragging = nick.rpartition("uncovered at")
+starts, ends = ([at.start() for at in re.finditer(rf"^{word} at", nick, re.M)] for word in ("covered", "uncovered"))
+first_drag, second_drag = slice(ends[-3], starts[-2]), slice(ends[-2], starts[-1])
+pointing, dragging = nick[: ends[-3]] + nick[starts[-2] : ends[-2]] + nick[starts[-1] :], nick[first_drag] + nick[second_drag]
 seen, pulled = stalls(pointing), stalls(dragging)
 caused = min(2, sum(n > 110 for n in seen))
 check("frames over 40 ms while pointing, without the two the test causes", len(seen) - caused, len(seen) - caused <= (1 if is_sharp else 2))
-check("frames over 40 ms while macOS starts a drag", pulled, len(pulled) <= 2 and max(pulled, default=0) <= 90)
+check("frames over 40 ms while macOS starts a drag, twice", pulled, len(pulled) <= 4 and max(pulled, default=0) <= 90)
 check("screens left frozen", len(covered) - len(uncovered), len(covered) == len(uncovered) > 0)
 clicks, _ = heard("click")
 check("clicks that reached the app while frozen", clicks, clicks == 0)
@@ -87,12 +89,16 @@ check("letters that reached the app while frozen", typed, typed == 0)
 check("letters that reached the app before and after", all_typed, all_typed == 4)
 check("Esc presses that reached the app", escapes, escapes == 0)
 typing, by_escape = notes.count("left typing"), notes.count("left escape")
-check("typing with Option held, or Esc, ends the freeze", f"{typing} and {by_escape}", typing >= 1 and typing + by_escape == 21)
+check("typing with Option held, or Esc, ends the freeze", f"{typing} and {by_escape}", typing >= 1 and typing + by_escape == 22)
 copies = len(re.findall(r"copied \w+", notes))
 waited = [int(n) for n in re.findall(r"\t(\d+)\tcopied ", notes)][:1] or [9999]
 check("key down to the copy, for a click right after it", f"{waited[0]} ms", waited[0] <= (1000 if is_sharp else 1400))
 check("an early click waits, then copies", f"{notes.count('early-click')} early clicks, {copies} copies", copies == 2)
 wrong = distance(pasted, code) * 100 / len(code)
 check(f"wrong characters in the copied code, on a screen that is {'' if is_sharp else 'not '}sharp", f"{wrong:.1f}%", wrong <= (0 if is_sharp else 4))
-check("piece dropped as picture and file", drop.groups() if drop else None, bool(drop) and int(drop[1]) > 0 and drop[1] == drop[2])
+check("pieces dropped as picture and file, one after a drag that began too early", drops, len(drops) == 2 and all(int(picture) > 0 and picture == file for picture, file in drops))
+since, until = (float(n) for n in re.search(r"arrow from ([\d.]+) to ([\d.]+)", drive).groups())
+check("an arrow key with Option held keeps the freeze", until - since, any(a <= since and until <= b for a, b in spans))
+sized = [at for at in numbers(r"^sized at ([\d.]+)") if since <= at <= until]
+check("the same arrow key asks for a smaller piece", f"{len(sized)} times", len(sized) == 1)
 sys.exit(failed)

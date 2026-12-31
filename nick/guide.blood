@@ -10,6 +10,7 @@ pub enum Hint {
     Take { kind: ItemKind, size: Size, can_narrow: bool }
     Empty
     Waiting
+    Holding
     TooEarly
     Copied { hidden: u64 }
 }
@@ -35,8 +36,10 @@ pub fn Guide.settle(mut g: Guide) { g.is_settled = true }
 pub fn Guide.point(mut g: Guide, aim: Option<Item>, size: Size, can_narrow: bool) {
     g.aim = if aim is .Some(item) { .Take { kind: item.kind, size: item.held_as(size), can_narrow } } else { .Point }
     g.bare = 0.0
-    if g.left <= 0.0 && g.message != .Waiting { g.message = .Quiet }
+    if g.left <= 0.0 && !g.is_waiting() { g.message = .Quiet }
 }
+
+priv fn Guide.is_waiting(g: Guide) -> bool { g.message == .Waiting || g.message == .Holding }
 
 priv fn Item.held_as(i: Item, size: Size) -> Size {
     match i.part {
@@ -53,7 +56,7 @@ pub fn Guide.tell(mut g: Guide, message: Hint) {
 
 pub fn Guide.step(mut g: Guide, ms: f64) {
     g.left -= ms
-    if g.left <= 0.0 && g.message != .Waiting && !(g.message is .Copied { .. }) { g.message = .Quiet }
+    if g.left <= 0.0 && !g.is_waiting() && !(g.message is .Copied { .. }) { g.message = .Quiet }
     if g.aim == .Point { g.bare += ms }
 }
 
@@ -64,7 +67,7 @@ pub fn Guide.hint(g: Guide) -> Hint {
 
 pub fn Hint.is_by_pointer(h: Hint) -> bool {
     match h {
-        .Empty | .Waiting | .TooEarly | .Copied { .. } => true
+        .Empty | .Waiting | .Holding | .TooEarly | .Copied { .. } => true
         .Quiet | .Welcome | .NotAllowed | .NoPicture | .Point | .Take { .. } => false
     }
 }
@@ -79,6 +82,7 @@ pub fn Hint.line(h: Hint) -> str {
         .Take { kind, size, can_narrow } => "Click to copy ${named(kind, size)}  ·  Drag it into any app${scrolling(kind, size, can_narrow)}  ·  Esc to leave"
         .Empty => "Nothing to grab here. Point at text, a picture or a table  ·  Esc to leave"
         .Waiting => "Still reading the screen. This will be copied in a moment."
+        .Holding => "Still reading the screen. Keep holding, the piece follows in a moment."
         .TooEarly => "Still reading the screen. Drag it again in a moment."
         .Copied { hidden } => match hidden {
             0 => "Copied. Press Esc, then ⌘V to paste."
