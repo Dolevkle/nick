@@ -339,7 +339,7 @@ priv fn Desk.advance(mut d: Desk, event: nick.Event, e: Happening) needs { Mac, 
             .Capture { turn } => {
                 d.places = known_places()
                 d.clear()
-                Mac.capture(turn)
+                Mac.capture(turn, nick.display_under([p.shown() for p in d.places], nick.Point { x: e.x, y: e.y }))
             }
             .Show { turn } => Mac.show(turn)
             .Copy => {

@@ -54,6 +54,7 @@ static NSString *const CHOICES[] = {@"reveal", @"whole-only", @"log"};
   NSData *marks, *letters;
   NSArray<Thing *> *things;
   NickDisplay place;
+  double awaited;
 }
 @end
 @implementation Pane
@@ -72,6 +73,7 @@ static NSString *const CHOICES[] = {@"reveal", @"whole-only", @"log"};
 static void learned(void *context, const int32_t *marks, intptr_t marks_count, const uint8_t *letters, intptr_t letters_count, bool is_last);
 @interface Host : NSObject <NSApplicationDelegate> {
 @public
+  uint32_t first;
   Stage *stage;
   NSMutableArray<Pane *> *panes;
   NSMutableArray<NSValue *> *queue;
@@ -379,6 +381,11 @@ static OSStatus escaped(EventHandlerCallRef next, EventRef event, void *context)
   [spaces addObserver:self selector:@selector(appChanged:) name:NSWorkspaceDidActivateApplicationNotification object:nil];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(displaysChanged) name:NSApplicationDidChangeScreenParametersNotification object:nil];
   [self guardAgainstHang];
+  for (Pane *pane in panes) {
+    pane->panel.ignoresMouseEvents = YES;
+    [pane->panel orderFrontRegardless];
+  }
+  [self hide];
   [self warm];
 }
 
@@ -462,8 +469,21 @@ static OSStatus escaped(EventHandlerCallRef next, EventRef event, void *context)
   CGImageRelease(image);
 }
 
+- (void)practiceDrawing:(CVPixelBufferRef)pixels {
+  MTLTextureDescriptor *wanted = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:512 height:512 mipmapped:NO];
+  wanted.usage = MTLTextureUsageRenderTarget;
+  NickScene scene = {.frame = 1, .grain = 2, .scale = 1};
+  const float drops[] = {60, 60, 1, 64, 60, 1, 68, 60, 1};
+  id<MTLCommandBuffer> buffer = [stage commandBuffer];
+  [stage poolDrops:drops count:3 scene:scene into:buffer];
+  [stage drawScene:scene frame:[stage textureOfPixels:pixels] origin:simd_make_float2(0, 0) size:simd_make_float2(256, 256) scale:2 to:[stage.device newTextureWithDescriptor:wanted] into:buffer];
+  [stage poolDrops:NULL count:0 scene:scene into:buffer];
+  [buffer commit];
+}
+
 - (void)warm {
   CVPixelBufferRef pixels = [self practiceScreen];
+  [self practiceDrawing:pixels];
   CGImageRef image = image_of(pixels);
   CVPixelBufferRelease(pixels);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -827,30 +847,72 @@ static void read_trees(uint64_t turn) {
   });
 }
 
-static void captured(uint64_t turn, NSArray *shots) {
-  if (turn != host->turn) return;
-  for (NSUInteger i = 0; i < shots.count; i++) {
-    if (shots[i] == NSNull.null) {
-      say(NickCaptureFailed, turn, 0);
-      return;
-    }
-  }
-  for (NSUInteger i = 0; i < shots.count && i < host->panes.count; i++) {
-    Pane *pane = host->panes[i];
-    [pane forget];
-    pane->pixels = CVPixelBufferRetain((__bridge CVPixelBufferRef)shots[i]);
-    pane->frame = [host->stage textureOfPixels:pane->pixels];
-  }
-  say(NickCaptured, turn, 0);
+static void read_pane(uint64_t turn, uint32_t index);
+
+static BOOL has_every_picture(void) {
+  for (Pane *pane in host->panes)
+    if (!pane->pixels) return NO;
+  return YES;
 }
 
-static void nick_capture_now(uint64_t turn) {
+static void give_up(uint64_t turn) {
+  if (turn != host->turn || !host->covering || has_every_picture()) return;
+  BOOL is_frozen = NO;
+  for (Pane *pane in host->panes) is_frozen |= pane->pixels != NULL;
+  say(is_frozen ? NickInterrupted : NickCaptureFailed, turn, 0);
+}
+
+static void captured(uint64_t turn, uint32_t index, CVPixelBufferRef pixels) {
+  Pane *pane = pane_at(index);
+  BOOL is_first = YES;
+  for (Pane *other in host->panes) is_first &= other->pixels == NULL;
+  [pane forget];
+  pane->pixels = CVPixelBufferRetain(pixels);
+  pane->frame = [host->stage textureOfPixels:pixels];
+  if (is_first) say(NickCaptured, turn, 0);
+  else if (wanted == turn) read_pane(turn, index);
+}
+
+static void take(uint64_t turn, NSArray<NSNumber *> *order, NSArray<SCRunningApplication *> *own) {
+  if (turn != host->turn || !host->covering || order.count == 0) return;
+  uint32_t index = order[0].unsignedIntValue;
+  Pane *pane = host->panes[index];
+  SCDisplay *display = nil;
+  for (SCDisplay *known in host->content.displays)
+    if (known.displayID == pane->display) display = known;
+  if (!display) {
+    give_up(turn);
+    return;
+  }
+  SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:own exceptingWindows:@[]];
+  SCStreamConfiguration *shape = [SCStreamConfiguration new];
+  shape.width = pane->place.width * pane->place.scale;
+  shape.height = pane->place.height * pane->place.scale;
+  shape.showsCursor = NO;
+  shape.pixelFormat = kCVPixelFormatType_32BGRA;
+  shape.captureResolution = SCCaptureResolutionBest;
+  [SCScreenshotManager captureSampleBufferWithFilter:filter configuration:shape completionHandler:^(CMSampleBufferRef sample, NSError *error) {
+    CVPixelBufferRef pixels = sample ? CVPixelBufferRetain(CMSampleBufferGetImageBuffer(sample)) : NULL;
+    if (!pixels) fprintf(stderr, "nick: capture failed: %s\n", error.localizedDescription.UTF8String);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (pixels && turn == host->turn && host->covering) {
+        captured(turn, index, pixels);
+        take(turn, [order subarrayWithRange:NSMakeRange(1, order.count - 1)], own);
+      } else if (!pixels) give_up(turn);
+      CVPixelBufferRelease(pixels);
+    });
+  }];
+}
+
+static void nick_capture_now(uint64_t turn, uint32_t first) {
   host->turn = turn;
   host->trees = nil;
   host->frozen = host->pressed;
+  host->first = first;
+  for (Pane *pane in host->panes) [pane forget];
   if (host->still) {
     CVPixelBufferRef copy = copy_pixels(host->still);
-    captured(turn, @[ (__bridge id)copy ]);
+    captured(turn, 0, copy);
     CVPixelBufferRelease(copy);
     return;
   }
@@ -860,40 +922,21 @@ static void nick_capture_now(uint64_t turn) {
     return;
   }
   if (AXIsProcessTrusted()) read_trees(turn);
-  NSMutableArray *shots = [NSMutableArray new];
-  for (NSUInteger i = 0; i < host->panes.count; i++) [shots addObject:NSNull.null];
-  dispatch_group_t all = dispatch_group_create();
   NSMutableArray *own = [NSMutableArray new];
   for (SCRunningApplication *app in host->content.applications)
     if (app.processID == getpid()) [own addObject:app];
-  for (NSUInteger i = 0; i < host->panes.count; i++) {
-    Pane *pane = host->panes[i];
-    for (SCDisplay *display in host->content.displays) {
-      if (display.displayID != pane->display) continue;
-      SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:own exceptingWindows:@[]];
-      SCStreamConfiguration *wanted = [SCStreamConfiguration new];
-      wanted.width = pane->place.width * pane->place.scale;
-      wanted.height = pane->place.height * pane->place.scale;
-      wanted.showsCursor = NO;
-      wanted.pixelFormat = kCVPixelFormatType_32BGRA;
-      wanted.captureResolution = SCCaptureResolutionBest;
-      dispatch_group_enter(all);
-      [SCScreenshotManager captureSampleBufferWithFilter:filter configuration:wanted completionHandler:^(CMSampleBufferRef sample, NSError *error) {
-        CVPixelBufferRef pixels = sample ? CMSampleBufferGetImageBuffer(sample) : NULL;
-        if (!pixels) fprintf(stderr, "nick: capture failed: %s\n", error.localizedDescription.UTF8String);
-        @synchronized(shots) {
-          if (pixels) shots[i] = (__bridge id)pixels;
-        }
-        dispatch_group_leave(all);
-      }];
-    }
+  NSMutableArray<NSNumber *> *order = [NSMutableArray new];
+  for (uint32_t i = 0; i < host->panes.count; i++) {
+    host->panes[i]->awaited = host->pressed;
+    if (i == first) [order insertObject:@(i) atIndex:0];
+    else [order addObject:@(i)];
   }
-  dispatch_group_notify(all, dispatch_get_main_queue(), ^{ captured(turn, shots); });
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LONGEST_CAPTURE_SECONDS * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ say(NickCaptureFailed, turn, 0); });
+  take(turn, order, own);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LONGEST_CAPTURE_SECONDS * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ give_up(turn); });
 }
 
-void nick_capture(uint64_t turn) {
-  on_main(^{ nick_capture_now(turn); });
+void nick_capture(uint64_t turn, uint32_t first) {
+  on_main(^{ nick_capture_now(turn, first); });
 }
 
 typedef struct {
@@ -910,8 +953,27 @@ static void page_read(void *context, const int32_t *marks, intptr_t marks_count,
     if (reading.turn != host->turn || !pane || !pane->pixels) return;
     pane->marks = kept;
     pane->letters = text;
-    if (host->trace) fprintf(stderr, "%s read after %.0f ms\n", is_last ? "tables" : "text", (now() - host->frozen) * 1000);
+    if (host->trace) fprintf(stderr, "%s%s read after %.0f ms\n", reading.index == host->first ? "" : "other ", is_last ? "tables" : "text", (now() - host->frozen) * 1000);
     say(NickPageRead, reading.turn, reading.index);
+  });
+}
+
+static void read_pane(uint64_t turn, uint32_t index) {
+  CVPixelBufferRef pixels = CVPixelBufferRetain(host->panes[index]->pixels);
+  dispatch_async(host->work, ^{
+    CGImageRef image = image_of(pixels);
+    CVPixelBufferRelease(pixels);
+    Reading *reading = malloc(sizeof *reading);
+    *reading = (Reading){turn, index};
+    nick_read_page(image, reading, page_read);
+    NSArray<Thing *> *found = wanted == turn ? [host thingsIn:image] : nil;
+    CGImageRelease(image);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      Pane *pane = pane_at(index);
+      if (turn != host->turn || !pane || !pane->pixels) return;
+      pane->things = found;
+      say(NickObjectsFound, turn, index);
+    });
   });
 }
 
@@ -919,24 +981,8 @@ static void nick_show_now(uint64_t turn) {
   wanted = turn;
   host->ticked = now();
   host->link.paused = NO;
-  for (uint32_t i = 0; i < host->panes.count; i++) {
-    CVPixelBufferRef pixels = CVPixelBufferRetain(host->panes[i]->pixels);
-    dispatch_async(host->work, ^{
-      CGImageRef image = image_of(pixels);
-      CVPixelBufferRelease(pixels);
-      Reading *reading = malloc(sizeof *reading);
-      *reading = (Reading){turn, i};
-      nick_read_page(image, reading, page_read);
-      NSArray<Thing *> *found = wanted == turn ? [host thingsIn:image] : nil;
-      CGImageRelease(image);
-      dispatch_async(dispatch_get_main_queue(), ^{
-        Pane *pane = pane_at(i);
-        if (turn != host->turn || !pane || !pane->pixels) return;
-        pane->things = found;
-        say(NickObjectsFound, turn, i);
-      });
-    });
-  }
+  for (uint32_t i = 0; i < host->panes.count; i++)
+    if (host->panes[i]->pixels) read_pane(turn, i);
 }
 
 void nick_show(uint64_t turn) {
@@ -971,7 +1017,9 @@ void nick_uncover(void) {
 uint32_t nick_held(void) {
   __block uint32_t answer;
   on_main(^{
-    answer = host->shown | (host->panes.firstObject && host->panes.firstObject->pixels ? 2 : 0) | (host->dragging ? 4 : 0) | (host->wet ? 8 : 0);
+    BOOL has_picture = NO;
+    for (Pane *pane in host->panes) has_picture |= pane->pixels != NULL;
+    answer = host->shown | (has_picture ? 2 : 0) | (host->dragging ? 4 : 0) | (host->wet ? 8 : 0);
   });
   return answer;
 }
@@ -1151,6 +1199,8 @@ static void nick_draw_now(const NickScene *scene, const float *drops, size_t flo
     if (host->forgetting && scene->frame <= 0) forget_frames();
     id<MTLCommandBuffer> buffer = [host->stage commandBuffer];
     [host->stage poolDrops:drops count:floats / 3 scene:*scene into:buffer];
+    BOOL is_first_glass = YES;
+    for (Pane *pane in host->panes) is_first_glass &= pane->awaited > 0;
     for (Pane *pane in host->panes) {
       simd_float2 origin = simd_make_float2(pane->place.x, pane->place.y), size = simd_make_float2(pane->place.width, pane->place.height);
       if (host->still) {
@@ -1165,11 +1215,13 @@ static void nick_draw_now(const NickScene *scene, const float *drops, size_t flo
       id<CAMetalDrawable> drawable = [host nextOn:pane];
       if (!drawable) continue;
       [host->stage drawScene:*scene frame:pane->frame origin:origin size:size scale:pane->place.scale to:drawable.texture into:buffer];
-      if (host->pressed > 0 && host->trace) {
-        double from = host->pressed;
-        [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+      if (pane->awaited > 0 && pane->frame) {
+        double from = pane->awaited;
+        pane->awaited = 0;
+        if (host->trace && is_first_glass) [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
           if (shown.presentedTime > 0) fprintf(stderr, "key to glass %.1f ms\n", (shown.presentedTime - from) * 1000);
         }];
+        if (host->trace && !is_first_glass) [buffer addCompletedHandler:^(id<MTLCommandBuffer> drawn) { fprintf(stderr, "key to other screen drawn %.1f ms\n", (now() - from) * 1000); }];
       }
       [buffer presentDrawable:drawable];
     }

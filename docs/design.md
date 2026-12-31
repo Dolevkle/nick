@@ -90,7 +90,8 @@ one part of the thing, then to paragraph, sentence, line and word. Two sources s
 - **Pixels.** `shapes_in` fills areas of one color and finds plates, such as an event or a bubble. `Things.read` then
   groups a photo, a name, a time and a text into one message when several like it stand in a row.
 - **The app's own list.** With the Accessibility permission, macOS tells Nick the role and box of each element.
-  Nick never asks for the words. `AppText` in the gate refuses it.
+  Nick never asks for the words. `AppText` in the gate refuses it. A window that floats above the others, such as a
+  small video, hides what is behind it. A see-through window over the whole screen does not, because some apps keep one open all day.
 
 `Things.choice` starts at the smallest box under the pointer and climbs while the next box still means one thing. It
 stops at a list, a button or a solid plate. An empty slot in a ruled grid is not a thing. The first choice comes from pixels, and the app's answer joins when it
@@ -245,8 +246,23 @@ event arrives after a short tap has ended, and Nick once missed 2 of 27 taps tha
 | Take one picture when the key goes down | 74 to 86 ms | 94 to 137 ms | Nothing while idle |
 | Keep a screen recording running all day | 20 to 27 ms | 28 to 33 ms | Always recording, with the menu bar mark |
 
-Use one picture. Proposed limits: median 100 ms, slowest 150 ms. Several displays are not tested. This Mac
-had one.
+Use one picture. Proposed limits: median 100 ms, slowest 150 ms.
+
+**Several displays.** macOS takes pictures one after the other. Each of two screens took about 57 ms alone, and both
+together 105 ms. Nick used to wait for all of them. Now it takes the screen under the pointer first, shows it, and
+then takes the others. Every screen catches clicks from the start, before any picture exists. A picture that arrives after the
+session has ended is dropped, and if a later one fails, the session ends.
+
+| Two screens, one of them on DisplayLink | Median | Slowest |
+|---|---|---|
+| All screens at once, before | 142 ms | 206 ms |
+| The screen with the pointer | 90 to 106 ms | 128 to 149 ms |
+| The other screen, until it is drawn | 126 to 158 ms | 190 to 288 ms |
+
+These come from one run before and four after, on a busy Mac. A DisplayLink screen never says when a frame
+appeared, so its time stops when the frame is drawn. The first two freezes after Nick starts are slower, up to 432 ms on
+the other screen, because the first picture wakes a service in macOS. A practice picture at launch would hide that.
+Nick does not take one, because it would photograph the screen when nobody asked.
 
 **Dragging out.** A drag works from the overlay, whether the overlay leaves or lets events through.
 
@@ -376,8 +392,7 @@ The numbers before come from a quarter of the screens. Sentences missed their go
 ## Not known yet
 
 - How well whole things work in Calendar, Messages, Numbers and Mail. They hold private content, so they were not opened.
-- Behavior on a display plugged in during a session. Two displays were connected in the last live runs. The freeze
-  took about 115 ms there, in the old build and the new one alike.
+- Behavior on a display plugged in during a session.
 - Whether Slack, Figma and Messages take the drop. Slack and Figma are not installed on this Mac.
 - What Numbers, Excel and Google Sheets do with a pasted table. The formats are tested, the apps are not.
 - One stray click reached the test window in an early run. It has not happened again, and may have been a

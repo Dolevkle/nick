@@ -52,6 +52,11 @@ pub fn Display.frame(d: Display) -> Area {
     }
 }
 
+pub fn display_under(displays: [Display], at: Point) -> u32 {
+    for i in 0..displays.len() { if displays[i].frame().contains(displays[i].to_pixel(at)) { return i.to_u32() } }
+    0
+}
+
 pub fn Area.contains(a: Area, at: Pixel) -> bool {
     at.x >= a.x && at.y >= a.y && at.x < a.x + a.w && at.y < a.y + a.h
 }

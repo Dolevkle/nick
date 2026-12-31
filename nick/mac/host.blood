@@ -22,7 +22,7 @@ pub shareable extern service Mac {
     fn cover() = "nick_cover"
     fn uncover() = "nick_uncover"
     fn found(turn: u64, display: u32) = "nick_found"
-    fn capture(turn: u64) = "nick_capture"
+    fn capture(turn: u64, first: u32) = "nick_capture"
     fn show(turn: u64) = "nick_show"
     fn forget(turn: u64) = "nick_forget"
     fn let_go() = "nick_let_go"

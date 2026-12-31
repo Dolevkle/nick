@@ -106,13 +106,21 @@ static NSDictionary<NSNumber *, NSData *> *windows_of(pid_t pid, NSArray<NSDicti
   return found;
 }
 
-static NSArray<NSDictionary *> *windows_on_screen(pid_t own) {
+static BOOL is_curtain(CGRect frame, const NickDisplay *displays, size_t count) {
+  for (size_t i = 0; i < count; i++)
+    if (CGRectContainsRect(CGRectInset(frame, -1, -1), CGRectMake(displays[i].x, displays[i].y, displays[i].width, displays[i].height))) return YES;
+  return NO;
+}
+
+static NSArray<NSDictionary *> *windows_on_screen(pid_t own, const NickDisplay *displays, size_t count) {
   NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
   NSMutableArray *kept = [NSMutableArray new];
   for (NSDictionary *window in all) {
     CGRect frame;
     if ([window[(id)kCGWindowOwnerPID] intValue] == own || [window[(id)kCGWindowAlpha] doubleValue] < 0.1) continue;
-    if ([window[(id)kCGWindowLayer] intValue] != 0 || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &frame)) continue;
+    int layer = [window[(id)kCGWindowLayer] intValue];
+    if (layer < 0 || layer >= kCGDockWindowLevel || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &frame)) continue;
+    if (layer > 0 && is_curtain(frame, displays, count)) continue;
     if (frame.size.width < 40 || frame.size.height < 40) continue;
     [kept addObject:@{@"pid" : window[(id)kCGWindowOwnerPID], @"frame" : [NSValue valueWithRect:frame]}];
   }
@@ -129,7 +137,7 @@ static BOOL is_hidden(CGRect seen, NSArray<NSDictionary *> *windows, NSUInteger 
 NSArray<NSData *> *nick_read_trees(const NickDisplay *displays, size_t count, pid_t own) {
   NSMutableArray<NSMutableData *> *out = [NSMutableArray new];
   for (size_t i = 0; i < count; i++) [out addObject:[NSMutableData new]];
-  NSArray<NSDictionary *> *windows = windows_on_screen(own);
+  NSArray<NSDictionary *> *windows = windows_on_screen(own, displays, count);
   NSMutableOrderedSet<NSNumber *> *apps = [NSMutableOrderedSet new];
   for (NSDictionary *window in windows) [apps addObject:window[@"pid"]];
   NSMutableDictionary<NSNumber *, NSData *> *found = [NSMutableDictionary new];

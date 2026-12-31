@@ -62,3 +62,14 @@ test "distance is zero exactly inside the area" {
         a.is_empty() || (a.distance_squared(at) == 0) == a.contains(at)
     }
 }
+
+test "the screen under the pointer is named, and the first one when the pointer is on none" {
+    verify.property(seed: 16, trials: 1000) { mut t =>
+        let left = draw_display(mut t)
+        let right = Display { origin: Point { x: left.origin.x + left.width.to_f64(), y: left.origin.y }, ..draw_display(mut t) }
+        let on_left = Point { x: left.origin.x + 0.5, y: left.origin.y + 0.5 }
+        let on_right = Point { x: right.origin.x + 0.5, y: right.origin.y + 0.5 }
+        let nowhere = Point { x: left.origin.x - 5.0, y: left.origin.y }
+        display_under([left, right], on_left) == 0 && display_under([left, right], on_right) == 1 && display_under([left, right], nowhere) == 0
+    }
+}

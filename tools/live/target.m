@@ -55,6 +55,11 @@ int main(int count, char **words) {
     window.level = NSFloatingWindowLevel;
     window.contentView = [Counter new];
     [window.contentView registerForDraggedTypes:@[ NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeFileURL ]];
+    NSNotificationCenter *spaces = NSWorkspace.sharedWorkspace.notificationCenter;
+    [spaces addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+      NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+      if (app.processIdentifier != getpid()) printf("%s came to the front at %.3f\n", app.bundleIdentifier.UTF8String ?: "an app", CACurrentMediaTime());
+    }];
     [NSApp activateIgnoringOtherApps:YES];
     [window makeFirstResponder:window.contentView];
     [window makeKeyAndOrderFront:nil];
