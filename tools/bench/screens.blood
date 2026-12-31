@@ -149,6 +149,9 @@ priv fn screens() -> Vec<Screen> {
     for i in 0..4u64 {
         out.push(secret_screen(31 + i, "held-$i", ["background:#fff;font:12px/17px Arial", "background:#222;color:#aaa;font:11px/16px Menlo", "background:#fffbe6;font:16px/24px Georgia", "background:#fff;color:#777;font:13px/20px Verdana"][i]))
     }
+    for i in 0..3u64 {
+        out.push(secret_screen(41 + i, "${["wrapped", "held-wrapped", "held-narrow"][i]}", "background:#fff;width:${[210u64, 236, 172][i]}px;word-break:break-all;font:${["14px/20px -apple-system", "13px/19px Menlo", "14px/20px Helvetica"][i]}"))
+    }
     out
 }
 

@@ -57,3 +57,17 @@ test "a lifted sentence shows its own rows and nothing of the words beside them"
         true
     }
 }
+
+test "pieces stacked from a picture are the pixels of their own places" {
+    verify.property(seed: 64, trials: 60) { mut t =>
+        let p = draw_picture(mut t, 24, 16)
+        let areas = [Area { x: x.to_i64(), y: y.to_i64(), w: 1 + t.pick(24 - x).to_i64(), h: 1 + t.pick(16 - y).to_i64() } for (x, y) in [(t.pick(24), t.pick(16)) for _ in 0..1 + t.pick(3)]]
+        let out = p.stacked(areas)
+        let top: i64 = 0
+        for a in areas {
+            for y in 0..a.h { for x in 0..a.w { for c in 0..4u64 { if out.rgba[offset_of(out, x, top + y) + c] != p.rgba[offset_of(p, a.x + x, a.y + y) + c] { return false } } } }
+            top += a.h
+        }
+        top == out.height
+    }
+}

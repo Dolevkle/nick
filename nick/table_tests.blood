@@ -50,15 +50,19 @@ test "rows survive tab separated text, commas, quotes, tabs, line breaks and emp
     }
 }
 
-test "html keeps every row and cell and lets no markup through" {
+priv fn read_html(html: str) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = []
+    for row in html.replace("<table>", "").replace("</tr></table>", "").split("</tr>") {
+        rows.push([cell.replace("</td>", "").replace("<br>", "\n").replace("&quot;", "\"").replace("&gt;", ">").replace("&lt;", "<").replace("&amp;", "&") for cell in row.replace("<tr><td>", "").split("<td>")])
+    }
+    rows
+}
+
+test "rows survive html, and no markup gets through" {
     verify.property(seed: 22, trials: 1000) { mut t =>
         let table = draw_table(mut t)
         let html = table.to_html()
-        let cells: u64 = 0
-        for row in table.rows() { cells += row.len() }
-        html.split("<tr>").len() - 1 == table.rows().len()
-            && html.split("<td>").len() - 1 == cells
-            && !html.contains("<b>")
+        !html.contains("<b>") && Table.from_rows(read_html(html)) == table
     }
 }
 

@@ -1,15 +1,15 @@
 namespace nick_app
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, NoPrivateFolder } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } fails { std.Malformed, NoPrivateFolder } {
     if std.sys.Env.arg(0) == .Some("--may-look") { return provide { nick.mac.Mac } { if nick.mac.Mac.may_look() { 0 } else { 1 } } }
     let .Some(private) = std.sys.Env.var("TMPDIR") else { fail NoPrivateFolder {} }
     let folder = "$private/app.nick.pieces"
-    nick.mac.empty_folder(folder)?
-    let log = log_path()?
+    let log = log_path()
     let post = nick.mac.Post.new()
     defer nick.mac.Post.close(move post)
     provide { nick.mac.Mac, std.tasks.PoolTasks } {
         nick.mac.Mac.start()
+        if (try nick.mac.empty_folder(folder)) is .Err(_) { nick.mac.Mac.say(c"Pieces from before could not be removed") }
         scope {
             let reading = fork { post.read_on() }
             let reading_too = fork { post.read_on() }
@@ -23,10 +23,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, s
     0
 }
 
-priv fn log_path() -> Option<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+priv fn log_path() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var("NICK_LOG") is .Some(path) { return .Some(path) }
-    let folder = "${std.sys.Env.var("HOME")?}/Library/Logs/Nick"
-    std.sys.Fs.make_dir_all(folder)?
+    let home = std.sys.Env.var("HOME")?
+    let folder = "$home/Library/Logs/Nick"
+    if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { return .None }
     .Some("$folder/timing.log")
 }
 

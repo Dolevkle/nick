@@ -31,17 +31,6 @@ priv fn Secrets.is_in_field(s: Secrets, a: Area) -> bool {
     false
 }
 
-priv fn Secrets.count_in(s: Secrets, a: Area) -> u64 {
-    let apart: Vec<Area> = []
-    for area in s.areas() {
-        if area.clipped(a).is_empty() { continue }
-        let is_known = false
-        for k in apart { if k.clipped(area).size() * 2 > std.num.min(k.size(), area.size()) { is_known = true } }
-        if !is_known { apart.push(area) }
-    }
-    apart.len()
-}
-
 pub fn Grab.from_block(page: Page, index: u64, part: Slice) -> Option<Grab> {
     let layout = page.block(index)?.layout()
     let secrets = page.secrets()
@@ -111,12 +100,10 @@ pub struct Cutout {
 pub fn Grab.from_cutout(move cutout: Cutout, page: Page) -> Option<Grab> {
     if cutout.frame != page.frame() { return .None }
     let Cutout { at, picture: cut, .. } = move cutout
-    let hidden: u64 = 0
+    let hidden = page.secrets().count_in(Area { x: at.x, y: at.y, ..cut.bounds() })
     for a in page.secrets().areas() {
         let inside = Area { x: a.x - at.x, y: a.y - at.y, w: a.w, h: a.h }
-        if inside.clipped(cut.bounds()).is_empty() { continue }
-        cut.conceal(inside)
-        hidden += 1
+        if !inside.clipped(cut.bounds()).is_empty() { cut.conceal(inside) }
     }
     cut.clear_transparent()
     let Picture { width, height, rgba } = move cut

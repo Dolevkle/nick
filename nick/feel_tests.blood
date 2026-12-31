@@ -81,6 +81,55 @@ test "whatever the pointer and frame rate do, every drop stays finite and the co
     }
 }
 
+priv fn packed(f: Feel) -> Vec<f32> {
+    let out: Vec<f32> = [7.0]
+    f.pack_drops(mut out)
+    out
+}
+
+test "every freeze starts from the same few drops, whatever the freeze before it left" {
+    verify.property(seed: 103, trials: 40) { mut t =>
+        let is_calm = t.bool()
+        let f = Feel.idle()
+        f.freeze(Spot { x: t.pick(900).to_f32(), y: t.pick(900).to_f32() }, is_calm)
+        for _ in 0..t.pick(4) {
+            let a = draw_ring(mut t, (30, 900), (16, 400))
+            let at = spot_in(mut t, a)
+            match t.pick(4) {
+                0 => f.point(.Some(ring_of(a)))
+                1 => f.pull(a, at)
+                2 => f.spread([ring_of(a)])
+                _ => f.tap(at)
+            }
+            run(mut f, at.x, at.y, t.pick(300).to_f32())
+        }
+        let at = Spot { x: t.pick(1400).to_f32(), y: t.pick(900).to_f32() }
+        f.freeze(at, is_calm)
+        let fresh = Feel.idle()
+        fresh.freeze(at, is_calm)
+        let look = f.scene()
+        let want: Vec<f32> = []
+        for d in fresh.fluid.drops() { for part in [d.x, d.y, d.size] { want.push(part) } }
+        packed(f) == want && packed(fresh) == want && look.veil == 0.0 && look.pulse == 0.0 && look.hole == 0.0 && look.pointer_x == at.x && look.pointer_y == at.y
+    }
+}
+
+test "blood that leaves an item gathers at the pointer and leaves no drop behind" {
+    verify.property(seed: 104, trials: 12) { mut t =>
+        let f = Feel.idle()
+        let a = draw_ring(mut t, (30, 900), (16, 400))
+        let at = spot_in(mut t, a)
+        f.freeze(at, t.bool())
+        f.point(.Some(ring_of(a)))
+        run(mut f, at.x, at.y, 600.0)
+        f.point(.None)
+        let to = Spot { x: t.pick(1400).to_f32(), y: t.pick(900).to_f32() }
+        run(mut f, to.x, to.y, 1200.0)
+        for d in f.fluid.drops() { if distance(Spot { x: d.x, y: d.y }, to) > 90.0 { return false } }
+        f.fluid.drops().len() == BEAD_DROPS
+    }
+}
+
 test "a pulled piece lets the screen go live, follows the pointer, and is over soon after the drop" {
     verify.property(seed: 93, trials: 12) { mut t =>
         let a = draw_ring(mut t, (30, 500), (16, 300))
@@ -94,7 +143,7 @@ test "a pulled piece lets the screen go live, follows the pointer, and is over s
         let was_frozen = f.scene().frame == 1.0
         run(mut f, to.x, to.y, 900.0)
         let held = f.scene()
-        let is_carried = held.frame == 0.0 && held.fade == 1.0 && is_near(held.pull_x, to.x - at.x, 3.0) && is_near(held.pull_y, to.y - at.y, 3.0) && !f.is_dropped()
+        let is_carried = held.lift == 1.0 && held.frame == 0.0 && held.fade == 1.0 && is_near(held.pull_x, to.x - at.x, 3.0) && is_near(held.pull_y, to.y - at.y, 3.0) && !f.is_dropped()
         f.drop()
         run(mut f, to.x, to.y, DROP_MS + 20.0)
         was_frozen && is_carried && f.is_dropped()
@@ -108,6 +157,11 @@ test "a ripple wets every item, then the blood gathers again around the one unde
         let held = items[t.pick(9)].clone()
         let at = held.middle()
         let f = Feel.idle()
+        if t.bool() {
+            f.freeze(at, false)
+            f.spread(items)
+            run(mut f, at.x, at.y, RIPPLE_MS + 50.0)
+        }
         f.freeze(at, false)
         f.point(.Some(held.clone()))
         f.spread(items)

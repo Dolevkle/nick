@@ -4,6 +4,10 @@ test "whatever a crash left behind is gone at the next start, and the folder is 
     provide { std.sys.MemFs } {
         if seed > 0 { std.sys.Fs.create_dir("/pieces")? }
         for i in 0..seed { std.sys.Fs.write("/pieces/Nick $i.png", [1])? }
+        if seed % 2 == 1 {
+            std.sys.Fs.make_dir_all("/pieces/Nick 0.download/in")?
+            std.sys.Fs.write("/pieces/Nick 0.download/in/part", [1])?
+        }
         empty_folder("/pieces")?
         assert std.sys.Fs.list("/pieces")?.is_empty()
     }

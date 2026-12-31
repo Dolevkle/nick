@@ -54,6 +54,28 @@ test "prose, code and two columns of text are not tables" {
     }
 }
 
+test "two tables far apart, or with a wall between them, stay two tables" {
+    verify.property(seed: 80, trials: 200) { mut t =>
+        let rows = 3 + t.pick(4)
+        let has_wall = t.bool()
+        let is_beside = t.bool()
+        let far = if has_wall { 60 } else { 500 }
+        let one: Vec<Line> = []
+        let two: Vec<Line> = []
+        for r in 0..rows { for c in 0..3u64 {
+            let text = "${100 + t.pick(900)}"
+            one.push(put(text, 60 + c.to_i64() * 120, 90 + r.to_i64() * 44))
+            two.push(put(text, 60 + c.to_i64() * 120 + (if is_beside { 280 + far } else { 0 }), 90 + r.to_i64() * 44 + (if is_beside { 0 } else { rows.to_i64() * 44 + far })))
+        } }
+        let wall = if is_beside { 340 + far / 2 } else { 90 + rows.to_i64() * 44 + far / 2 }
+        let lines: Vec<Line> = []
+        for l in one { lines.push(if !has_wall { l.clone() } else if is_beside { Line { room: Room { to: wall, ..l.room }, ..l.clone() } } else { Line { room: Room { bottom: wall, ..l.room }, ..l.clone() } }) }
+        for l in two { lines.push(if !has_wall { l.clone() } else if is_beside { Line { room: Room { from: wall, ..l.room }, ..l.clone() } } else { Line { room: Room { top: wall, ..l.room }, ..l.clone() } }) }
+        shuffle(mut t, mut lines)
+        grids_in(lines, []).len() == 2
+    }
+}
+
 priv fn cells_of(rows: [Vec<str>]) -> Vec<Cell> {
     let out: Vec<Cell> = []
     for r in 0..rows.len() { for c in 0..rows[r].len() { out.push(Cell { text: rows[r][c].clone(), row: r, column: c, area: Area { x: c.to_i64() * 200, y: r.to_i64() * 40, w: 200, h: 40 } }) } }

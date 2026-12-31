@@ -237,3 +237,35 @@ test "a card number over three far lines is hidden when the whole thing is copie
         digits_in(std.bytes.of_str(told_by(g))).len() == 0 && told_by(g).contains(HIDDEN)
     }
 }
+
+priv fn wrap_at(text: str, x: i64, y: i64, wide: i64) -> Vec<Line> {
+    let rows: Vec<str> = [""]
+    let at = x
+    for c in std.text.chars(text) {
+        let step = row(0, 0, std.text.from_scalar(c)).area.w
+        if at + step > x + wide {
+            rows.push("")
+            at = x
+        }
+        rows[rows.len() - 1].push(std.text.from_scalar(c))
+        at += step
+    }
+    [row(x, y + i.to_i64() * 24, rows[i].trim()) for i in 0..rows.len()]
+}
+
+test "a detail broken anywhere by the edge of a chat bubble is hidden in words and pixels, and counts once" {
+    verify.property(seed: 909, trials: 60) { mut t =>
+        let is_card = t.bool()
+        let digits = draw_card(mut t)
+        let host = draw_word(mut t)
+        let secret = if is_card { printed(digits, "") } else { "${draw_word(mut t)}.${draw_word(mut t)}@$host.example.com" }
+        let lines = wrap_at("Sure, use $secret from now on please", 120, 110, 240 + t.pick(200).to_i64())
+        let box = Area { x: 100, y: 100, w: 500, h: 40 + lines.len().to_i64() * 24 }
+        let p = paper()
+        let page = card_with(lines, [], box, mut p)
+        let .Some(g) = sent(page, Item { id: 0, kind: .Thing, area: box }, p) else { return false }
+        let rest = told_by(g).replace(HIDDEN, "").replace(" ", "")
+        let is_whole_hidden = if is_card { digits_in(std.bytes.of_str(rest)).is_empty() } else { !rest.contains("@") && !rest.contains(host) }
+        is_whole_hidden && g.hidden() == 1
+    }
+}

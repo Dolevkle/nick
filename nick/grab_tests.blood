@@ -232,7 +232,7 @@ test "a card number that wraps inside a column is hidden in every size and in a 
             for f in grab.flavors() { if digits_in(f.bytes).len() > 0 { return false } }
         } } } }
         let .Some(shot) = Grab.from_cutout(cutout(Picture.blank(900, 260)), page) else { return false }
-        shot.hidden() >= 2
+        shot.hidden() == 1
     }
 }
 
