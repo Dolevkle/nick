@@ -40,11 +40,7 @@ pub struct Desk {
     priv hint: nick.Hint
     priv choice: Choice
     priv places: Vec<Place>
-    priv pages: Vec<Option<nick.Page>>
-    priv asked: Vec<bool>
-    priv reads: Vec<u64>
-    priv edition: u64
-    priv masks: Vec<bool>
+    priv shelf: nick.Shelf
     priv things: Vec<Thing>
     priv aim: Option<Aim>
     priv looked: Option<Look>
@@ -70,11 +66,7 @@ pub fn Desk.new(folder: str, log: Option<str>) -> Desk {
         hint: .Quiet
         choice: Choice { reveal: .Pointer, can_narrow: true, is_logging: false, is_calm: false }
         places: []
-        pages: []
-        asked: []
-        reads: []
-        edition: 0
-        masks: []
+        shelf: nick.Shelf.empty()
         things: []
         aim: .None
         looked: .None
@@ -95,8 +87,6 @@ pub fn Desk.new(folder: str, log: Option<str>) -> Desk {
 
 pub fn Desk.aim(d: Desk) -> Option<Aim> { d.aim }
 
-pub fn Desk.pages(d: Desk) -> [Option<nick.Page>] { d.pages.view_of() }
-
 priv fn Desk.search(d: Desk) -> nick.Search { if d.session.phase is .Frozen { search, .. } { search } else { .Nothing } }
 
 pub fn Desk.is_searched(d: Desk) -> bool { d.search() != .Nothing }
@@ -114,9 +104,7 @@ priv fn Desk.is_doubled(d: Desk, figure: Thing) -> bool {
     false
 }
 
-priv fn Desk.page(d: Desk, display: u32) -> Option<nick.Page> {
-    if display.to_u64() < d.pages.len() { d.pages[display.to_u64()].clone() } else { .None }
-}
+pub fn Desk.page(d: Desk, display: u32) -> Option<nick.Page> { d.shelf.page(display) }
 
 priv fn spot(e: Happening) -> nick.Spot { nick.Spot { x: e.x.to_f32(), y: e.y.to_f32() } }
 
@@ -161,35 +149,38 @@ pub fn Desk.handle(mut d: Desk, e: Happening, post: Post) needs { Mac, std.sys.F
         .Interrupted => d.advance(.Interrupted, e)?
         .Checked => d.advance(.Checked { button: e.button != 0, typing: e.key != 0, still_ms: e.ms }, e)?
         .PageRead => {
-            let at = e.display.to_u64()
-            if e.turn != d.session.turn || !d.session.is_covering() || at >= d.asked.len() { return }
-            let is_first = !d.asked[at]
-            d.asked[at] = true
-            let _ = post.jobs.try_send(.Read { frame: nick.FrameId { turn: e.turn, display: e.display }, place: d.places[at], is_first })
+            if e.turn != d.session.turn || !d.session.is_covering() { return }
+            let .Some(pass) = d.shelf.ask(e.display) else { return }
+            let _ = post.jobs.try_send(.Read { frame: nick.FrameId { turn: e.turn, display: e.display }, place: d.places[e.display.to_u64()], pass })
         }
         .PageFound => {
             let .Ok(found) = post.found.try_recv() else { return }
             if found.turn() != d.session.turn || !d.session.is_covering() { return }
             match found {
-                .Made(made) => { if d.aim == .Some(made.aim) && made.edition == d.edition { d.ready = .Some(made.clone()) } }
-                .Grouped { page, reads } => { if d.reads[page.frame().display.to_u64()] == reads { d.accept(page) } }
-                .Page { page, figures, is_first } => {
-                    let at = page.frame().display.to_u64()
-                    if !is_first || d.reads[at] == 0 { d.accept(page) }
-                    d.reads[at] += 1
+                .Made(made) => { if d.aim == .Some(made.aim) && made.edition == d.shelf.edition() { d.ready = .Some(made.clone()) } }
+                .Grouped { page, reads } => {
+                    d.conceal(page)
+                    d.shelf.put_grouped(page, reads)
+                    d.look_afresh()
+                }
+                .Page { page, figures, pass, knows_layout } => {
+                    d.conceal(page)
+                    d.shelf.put(page, pass, knows_layout)
+                    d.look_afresh()
                     for f in figures { d.things.push(f.clone()) }
+                    d.regroup(post)
                     d.learn(e)?
                 }
             }
         }
         .TreeRead => {
             if e.turn != d.session.turn || !d.session.is_covering() { return }
-            for i in 0..d.pages.len() { if d.pages[i].clone() is .Some(page) { let _ = post.jobs.try_send(.Group { page, place: d.places[i], reads: d.reads[i] }) } }
+            d.shelf.hear_layout()
+            d.regroup(post)
         }
         .ObjectsFound => {
-            if e.turn != d.session.turn || !d.session.is_covering() || e.display.to_u64() >= d.masks.len() { return }
+            if e.turn != d.session.turn || !d.session.is_covering() || !d.shelf.find_objects(e.display) { return }
             d.find_objects(e.display)
-            d.masks[e.display.to_u64()] = true
             d.learn(e)?
         }
         .Ticked => {
@@ -228,10 +219,9 @@ priv fn Desk.resize(mut d: Desk, e: Happening) needs { Mac } {
 }
 
 priv fn Desk.learn(mut d: Desk, e: Happening) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
-    let is_unread = for p in d.pages { if p.is_some() { break false } } else { true }
-    if is_unread { return }
+    if !d.shelf.has_words() { return }
     d.advance(.Searched { turn: d.session.turn }, e)?
-    for i in 0..d.places.len() { if !d.masks[i] || d.pages[i].is_none() { return } }
+    if !d.shelf.is_full() { return }
     if d.search() == .Words {
         d.guide.settle()
         d.advance(.Settled { turn: d.session.turn }, e)?
@@ -419,11 +409,7 @@ pub fn known_places() -> Vec<Place> needs { Mac } {
 }
 
 priv fn Desk.clear(mut d: Desk) {
-    d.pages = [.None for _ in d.places]
-    d.asked = [false for _ in d.places]
-    d.reads = [0 for _ in d.places]
-    d.edition += 1
-    d.masks = [false for _ in d.places]
+    d.shelf.clear(d.places.len())
     d.things.clear()
     d.early = .None
     d.aim = .None
@@ -431,13 +417,13 @@ priv fn Desk.clear(mut d: Desk) {
     d.ready = .None
 }
 
-priv fn Desk.accept(mut d: Desk, page: nick.Page) needs { Mac } {
-    let at = page.frame().display.to_u64()
-    d.conceal(page)
-    d.pages[at] = .Some(if d.pages[at] is .Some(held) { page.still_hiding(held) } else { page.clone() })
-    d.edition += 1
+priv fn Desk.look_afresh(mut d: Desk) {
     d.ready = .None
     d.rested = 0.0
+}
+
+priv fn Desk.regroup(mut d: Desk, post: Post) needs { Mac } {
+    while d.shelf.next_regroup() is .Some(due) { let _ = post.jobs.try_send(.Group { page: due.page, place: d.places[due.page.frame().display.to_u64()], reads: due.reads }) }
 }
 
 priv fn Desk.conceal(d: Desk, page: nick.Page) needs { Mac } {
@@ -472,12 +458,12 @@ priv fn Desk.reach(d: Desk, shown: nick.Display) -> i64 { if d.search() == .Ever
 priv fn Desk.is_resting(d: Desk, e: Happening) -> bool {
     let .Some(aim) = d.aim else { return false }
     let .Some(look) = d.looked else { return false }
-    (aim.item.kind == .Thing || look.edition == d.edition) && (look.x - e.x).abs() < STILL_POINTS && (look.y - e.y).abs() < STILL_POINTS
+    (aim.item.kind == .Thing || look.edition == d.shelf.edition()) && (look.x - e.x).abs() < STILL_POINTS && (look.y - e.y).abs() < STILL_POINTS
 }
 
 priv fn Desk.look(mut d: Desk, e: Happening) needs { Mac } {
     if !d.session.is_covering() || d.is_resting(e) { return }
-    d.looked = .Some(Look { x: e.x, y: e.y, edition: d.edition })
+    d.looked = .Some(Look { x: e.x, y: e.y, edition: d.shelf.edition() })
     let next: Option<Aim> = .None
     for i in 0..d.places.len() {
         let shown = d.places[i].shown()
@@ -512,7 +498,7 @@ priv fn Desk.order(d: Desk) -> Option<Order> {
     let page = d.page(aim.display)?
     let alpha: Vec<u8> = []
     if aim.item.kind == .Object { for t in d.things { if t.display == aim.display && t.item == aim.item { alpha = t.alpha.clone() } } }
-    .Some(Order { aim, edition: d.edition, page, full: d.places[aim.display.to_u64()].shown().frame(), alpha })
+    .Some(Order { aim, edition: d.shelf.edition(), page, full: d.places[aim.display.to_u64()].shown().frame(), alpha })
 }
 
 priv fn Desk.build(d: Desk) -> Option<Made> needs { Mac } {

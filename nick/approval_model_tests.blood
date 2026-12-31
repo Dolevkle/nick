@@ -1,0 +1,107 @@
+namespace nick
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Build { Old, New }
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Switch { Missing, Off { build: Build }, On { build: Build } }
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Life { Closed, Open { is_on_its_own: bool, sees: bool, has_asked: bool, was_reopened: bool } }
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Settings {
+    installed: Build = .Old
+    switched: Switch = .Missing
+    known: Option<Build> = .None
+    life: Life = .Closed
+    harm: Option<Harm> = .None
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Harm { ClearedWorking, AskedTwice, OpenedForever, Ignored, Misled }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Act { Start { is_on_its_own: bool }, Quit, Look { opens_blind: bool }, SwitchOn, SwitchOff, Remove, Install { build: Build } }
+
+@derive(Copy)
+priv struct Permission { decide: fn(Approval) -> ApprovalStep }
+
+priv fn is_working(s: Settings) -> bool { s.switched == .On { build: s.installed } }
+
+priv fn opened(s: Settings, is_on_its_own: bool, was_reopened: bool, is_blind: bool) -> Settings {
+    let sees = is_on_its_own && is_working(s) && !is_blind
+    Settings { life: .Open { is_on_its_own, sees, has_asked: false, was_reopened }, known: if sees { .Some(s.installed) } else { s.known }, ..s }
+}
+
+priv fn asked_macos(s: Settings, is_on_its_own: bool) -> Settings { if is_on_its_own && s.switched == .Missing { Settings { switched: .Off { build: s.installed }, ..s } } else { s } }
+
+priv fn looked(m: Permission, s: Settings, opens_blind: bool) -> Option<Settings> {
+    let .Open { is_on_its_own, sees, has_asked, was_reopened } = s.life else { return .None }
+    if sees { return .None }
+    let took = (m.decide)(Approval { is_seen_now: sees, is_seen_afresh: is_on_its_own && is_working(s), is_same_nick: s.known == .Some(s.installed), is_on_its_own, has_asked, was_reopened })
+    let next = Settings { life: .Open { is_on_its_own, sees, has_asked: true, was_reopened }, ..s }
+    if (took == .Ask || took == .ClearAndAsk) && has_asked { return .Some(Settings { harm: .Some(.AskedTwice), ..next }) }
+    if took == .ClearAndAsk && (is_working(s) || !is_on_its_own) { return .Some(Settings { harm: .Some(.ClearedWorking), ..next }) }
+    if took == .OpenAgain && was_reopened { return .Some(Settings { harm: .Some(.OpenedForever), ..next }) }
+    if took != .OpenAgain && is_on_its_own && is_working(s) && !was_reopened { return .Some(Settings { harm: .Some(.Ignored), ..next }) }
+    let after = match took {
+        .Nothing => next
+        .Ask => asked_macos(next, is_on_its_own)
+        .ClearAndAsk => asked_macos(Settings { switched: .Missing, known: .Some(s.installed), ..next }, is_on_its_own)
+        .OpenAgain => opened(s, is_on_its_own, true, opens_blind)
+    }
+    if is_on_its_own && after.switched is .On { build } && build != s.installed { return .Some(Settings { harm: .Some(.Misled), ..after }) }
+    .Some(after)
+}
+
+impl verify.Model<Settings, Act> for Permission {
+    fn init(_m: Self, mut out: Vec<Settings>) { out.push(Settings {}) }
+    fn actions(_m: Self, _s: Settings, mut out: Vec<Act>) { for a in [Act.Start { is_on_its_own: true }, .Start { is_on_its_own: false }, .Quit, .Look { opens_blind: false }, .Look { opens_blind: true }, .SwitchOn, .SwitchOff, .Remove, .Install { build: .Old }, .Install { build: .New }] { out.push(a) } }
+    fn step(m: Self, s: Settings, a: Act) -> Option<Settings> {
+        if s.harm.is_some() { return .None }
+        match a {
+            .Start { is_on_its_own } => if s.life == .Closed { .Some(opened(s, is_on_its_own, false, false)) } else { .None }
+            .Quit => if s.life == .Closed { .None } else { .Some(Settings { life: .Closed, ..s }) }
+            .Look { opens_blind } => looked(m, s, opens_blind)
+            .SwitchOn => if s.switched is .Off { build } { .Some(Settings { switched: .On { build }, ..s }) } else { .None }
+            .SwitchOff => if s.switched is .On { build } { .Some(Settings { switched: .Off { build }, life: if s.life is .Open { sees: true, .. } { .Closed } else { s.life }, ..s }) } else { .None }
+            .Remove => if s.switched == .Missing || s.life != .Closed { .None } else { .Some(Settings { switched: .Missing, ..s }) }
+            .Install { build } => if s.life != .Closed || build == s.installed { .None } else { .Some(Settings { installed: build, ..s }) }
+        }
+    }
+    fn check(_m: Self, s: Settings, mut broken: Vec<verify.FailureId>) {
+        let .Some(harm) = s.harm else { return }
+        broken.push(verify.FailureId.invariant("approval", .Custom(match harm {
+            .ClearedWorking => "a working approval was cleared"
+            .AskedTwice => "asked twice in one run"
+            .OpenedForever => "Nick kept opening itself"
+            .Ignored => "switched on, but Nick still does not see"
+            .Misled => "the switch is on for another build"
+        })))
+    }
+}
+
+impl verify.Named<Act> for Permission {
+    fn action_name(_m: Self, a: Act) -> str { "$a" }
+}
+
+priv fn permission(decide: fn(Approval) -> ApprovalStep) -> verify.Spec<Permission, Settings, Act, verify.Exact<Permission, Settings>> { verify.spec<Permission, Settings, Act>(Permission { decide }) }
+
+test "whatever a person switches, quits or installs, Nick asks once, keeps a working approval and sees when switched on" {
+    let space = permission({ a => a.step() }).explore(.{ name: "approval", deadlock: true })
+    assert space.is_exhausted()
+}
+
+priv fn harmed(name: str, move promise: str, decide: fn(Approval) -> ApprovalStep) needs { std.test.Asserts } {
+    verify.breaks(name, permission(decide).try_explore(.{ name: "approval" }).verdict, kind: .Some(.Custom(promise))).assert_caught()
+}
+
+test "each wrong answer about the approval is caught by the promise it breaks" {
+    harmed("clears every time", "a working approval was cleared", { a => if a.is_seen_now { .Nothing } else { .ClearAndAsk } })
+    harmed("clears for another app", "a working approval was cleared", { a => Approval { is_on_its_own: true, ..a }.step() })
+    harmed("forgets it asked", "asked twice in one run", { a => Approval { has_asked: false, ..a }.step() })
+    harmed("forgets it opened again", "Nick kept opening itself", { a => if a.is_seen_afresh || a.was_reopened { .OpenAgain } else { a.step() } })
+    harmed("never opens again", "switched on, but Nick still does not see", { a => if a.is_seen_afresh { .Nothing } else { a.step() } })
+    harmed("trusts the switch", "the switch is on for another build", { a => Approval { is_same_nick: true, ..a }.step() })
+}

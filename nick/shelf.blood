@@ -1,0 +1,102 @@
+namespace nick
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Pass { Quick, Close }
+
+priv struct Sheet {
+    page: Option<Page>
+    was_asked: bool
+    reads: u64
+    grouped: u64
+    knows_layout: bool
+    has_objects: bool
+}
+
+pub struct Shelf {
+    priv sheets: Vec<Sheet>
+    priv has_layout: bool
+    priv edition: u64
+}
+
+pub struct Regroup {
+    pub page: Page
+    pub reads: u64
+}
+
+pub fn Shelf.empty() -> Shelf { Shelf { sheets: [], has_layout: false, edition: 0 } }
+
+pub fn Shelf.clear(mut s: Shelf, screens: u64) {
+    s.sheets = [Sheet { page: .None, was_asked: false, reads: 0, grouped: 0, knows_layout: false, has_objects: false } for _ in 0..screens]
+    s.has_layout = false
+    s.edition += 1
+}
+
+pub fn Shelf.edition(s: Shelf) -> u64 { s.edition }
+
+pub fn Shelf.page(s: Shelf, screen: u32) -> Option<Page> {
+    if screen.to_u64() < s.sheets.len() { s.sheets[screen.to_u64()].page.clone() } else { .None }
+}
+
+pub fn Shelf.ask(mut s: Shelf, screen: u32) -> Option<Pass> {
+    if screen.to_u64() >= s.sheets.len() { return .None }
+    let look = if s.sheets[screen.to_u64()].was_asked { Pass.Close } else { Pass.Quick }
+    s.sheets[screen.to_u64()].was_asked = true
+    .Some(look)
+}
+
+pub fn Shelf.put(mut s: Shelf, page: Page, look: Pass, knows_layout: bool) {
+    let at = page.frame().display.to_u64()
+    let is_newest = look == .Close || s.sheets[at].reads == 0
+    if is_newest {
+        s.sheets[at].reads += 1
+        s.sheets[at].knows_layout = knows_layout
+    }
+    s.keep(page, is_newest)
+}
+
+pub fn Shelf.put_grouped(mut s: Shelf, page: Page, reads: u64) {
+    let at = page.frame().display.to_u64()
+    let is_newest = s.sheets[at].reads == reads
+    if is_newest { s.sheets[at].knows_layout = true }
+    s.keep(page, is_newest)
+}
+
+priv fn Shelf.keep(mut s: Shelf, page: Page, is_newest: bool) {
+    let at = page.frame().display.to_u64()
+    s.sheets[at].page = .Some(match s.sheets[at].page {
+        .None => page.clone()
+        .Some(held) => if is_newest { page.still_hiding(held) } else { held.still_hiding(page) }
+    })
+    s.edition += 1
+}
+
+pub fn Shelf.hear_layout(mut s: Shelf) { s.has_layout = true }
+
+pub fn Shelf.next_regroup(mut s: Shelf) -> Option<Regroup> {
+    if !s.has_layout { return .None }
+    for sheet in mut s.sheets {
+        if sheet.knows_layout || sheet.grouped == sheet.reads { continue }
+        let .Some(page) = sheet.page.clone() else { continue }
+        sheet.grouped = sheet.reads
+        return .Some(Regroup { page, reads: sheet.reads })
+    }
+    .None
+}
+
+pub fn Shelf.find_objects(mut s: Shelf, screen: u32) -> bool {
+    if screen.to_u64() >= s.sheets.len() { return false }
+    s.sheets[screen.to_u64()].has_objects = true
+    true
+}
+
+pub fn Shelf.has_words(s: Shelf) -> bool {
+    for sheet in s.sheets { if sheet.page.is_some() { return true } }
+    false
+}
+
+pub fn Shelf.is_full(s: Shelf) -> bool {
+    for sheet in s.sheets { if sheet.page.is_none() || !sheet.has_objects { return false } }
+    true
+}
+
+pub fn Shelf.knows_layout(s: Shelf, screen: u32) -> bool { screen.to_u64() < s.sheets.len() && s.sheets[screen.to_u64()].knows_layout }

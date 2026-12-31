@@ -6,6 +6,9 @@ priv const TURNS: u8 = 3
 priv enum Stage { Idle, Capturing, Frozen, Words, Everything, Drag }
 
 @derive(Copy, Eq, Ord, Hash)
+priv enum Answer { None, Copied, Waiting, Missed }
+
+@derive(Copy, Eq, Ord, Hash)
 priv struct Desk {
     stage: Stage
     turn: u8 = 0
@@ -20,6 +23,8 @@ priv struct Desk {
     searched: u8 = 0
     leaked: bool = false
     escaped: bool = false
+    clicked: bool = false
+    answer: Answer = .None
 }
 
 @derive(Copy, Eq, Ord, Hash, Show)
@@ -32,7 +37,7 @@ priv enum Move {
     ReadMore { turn: u8, hit: bool }
     Settle { turn: u8, hit: bool }
     Click { hit: bool }
-    Pull
+    Pull { lifts: bool }
     Drop
     DropUnseen
     Interrupt
@@ -46,7 +51,7 @@ priv fn bit(turn: u8) -> u8 { 1 << (turn - 1) }
 priv fn has(mask: u8, turn: u8) -> bool { turn > 0 && (mask & bit(turn)) != 0 }
 
 @derive(Copy, Eq)
-priv enum Fault { None, KeepOverlay, AcceptLateFrame, GrabBeforeSearch, OpenOverlay, NoRest, DeafEscape, StuckDrag, KeepFrame, LostClick }
+priv enum Fault { None, KeepOverlay, AcceptLateFrame, GrabBeforeSearch, OpenOverlay, NoRest, DeafEscape, StuckDrag, KeepFrame, LostClick, SilentMiss, EarlyCopy, GhostDrag }
 
 @derive(Copy)
 priv struct Rules { fault: Fault = .None }
@@ -74,8 +79,12 @@ priv fn dropped(r: Rules, d: Desk) -> Desk {
     Desk { stage: .Idle, piece: false, ..d }
 }
 
+priv fn answered(d: Desk, answer: Answer) -> Desk { Desk { answer, waiting: answer == .Waiting, ..d } }
+
+priv fn told_later(d: Desk, answer: Answer) -> Desk { if d.waiting { answered(d, answer) } else { d } }
+
 priv fn moved(r: Rules, before: Desk, a: Move) -> Option<Desk> {
-    let d = Desk { escaped: false, ..before }
+    let d = Desk { escaped: false, clicked: a is .Click { .. }, answer: .None, ..before }
     match a {
         .Press => match d.stage {
             .Idle => {
@@ -103,28 +112,31 @@ priv fn moved(r: Rules, before: Desk, a: Move) -> Option<Desk> {
             if !has(d.reading, turn) { return .None }
             let rest = Desk { reading: d.reading & ~bit(turn), seeking: d.seeking | bit(turn), ..d }
             if d.stage != .Frozen || turn != d.turn { return .Some(rest) }
-            .Some(Desk { stage: .Words, searched: d.searched | bit(turn), waiting: d.waiting && !hit, ..rest })
+            .Some(told_later(Desk { stage: .Words, searched: d.searched | bit(turn), ..rest }, if hit { .Copied } else { .Waiting }))
         }
         .ReadMore { turn, hit } => {
             if !has(d.seeking, turn) { return .None }
-            .Some(Desk { waiting: d.waiting && !(hit && d.stage == .Words && turn == d.turn), ..d })
+            .Some(if d.stage == .Words && turn == d.turn { told_later(d, if hit { .Copied } else { .Waiting }) } else { d })
         }
-        .Settle { turn, .. } => {
+        .Settle { turn, hit } => {
             if !has(d.seeking, turn) { return .None }
             let rest = Desk { seeking: d.seeking & ~bit(turn), ..d }
             if d.stage != .Words || turn != d.turn { return .Some(rest) }
-            .Some(Desk { stage: .Everything, waiting: d.waiting && r.fault == .LostClick, ..rest })
+            let settled = Desk { stage: .Everything, ..rest }
+            .Some(if r.fault == .LostClick { settled } else { told_later(settled, if hit { .Copied } else { .Missed }) })
         }
         .Click { hit } => match d.stage {
-            .Capturing | .Frozen => .Some(Desk { waiting: true, ..d })
-            .Words => .Some(Desk { waiting: !hit, ..d })
-            .Everything | .Idle | .Drag => .Some(d)
+            .Capturing | .Frozen => .Some(answered(d, if r.fault == .EarlyCopy { .Copied } else { .Waiting }))
+            .Words => .Some(answered(d, if hit { .Copied } else { .Waiting }))
+            .Everything => .Some(answered(d, if hit { .Copied } else if r.fault == .SilentMiss { .None } else { .Missed }))
+            .Idle | .Drag => .Some(d)
         }
-        .Pull => {
+        .Pull { lifts } => {
             if d.button { return .None }
             let early = d.stage == .Frozen && r.fault == .GrabBeforeSearch
             if d.stage != .Words && d.stage != .Everything && !early { return .Some(Desk { button: true, ..d }) }
-            .Some(Desk { button: true, piece: true, leaked: d.leaked || early, ..left(r, d, .Drag) })
+            let is_held = lifts || r.fault == .GhostDrag
+            .Some(Desk { button: true, piece: lifts, leaked: d.leaked || early, ..left(r, d, if is_held { .Drag } else { .Idle }) })
         }
         .Drop => if d.button { .Some(dropped(r, Desk { button: false, ..d })) } else { .None }
         .DropUnseen => if d.button { .Some(Desk { button: false, ..d }) } else { .None }
@@ -142,7 +154,7 @@ priv fn broke(move name: str) -> verify.FailureId { verify.FailureId.invariant("
 impl verify.Model<Desk, Move> for Rules {
     fn init(_m: Self, mut out: Vec<Desk>) { out.push(Desk { stage: .Idle }) }
     fn actions(_m: Self, _s: Desk, mut out: Vec<Move>) {
-        for a in [Move.Press, .Escape, .Pull, .Drop, .DropUnseen, .Interrupt, .Type, .Check, .Rest] { out.push(a) }
+        for a in [Move.Press, .Escape, .Pull { lifts: true }, .Pull { lifts: false }, .Drop, .DropUnseen, .Interrupt, .Type, .Check, .Rest] { out.push(a) }
         for turn in 1..=TURNS {
             out.push(.Arrive { turn })
             out.push(.Fail { turn })
@@ -162,8 +174,10 @@ impl verify.Model<Desk, Move> for Rules {
         if is_on(d) && !d.covered { broken.push(broke("a click can reach the app")) }
         if d.escaped && is_on(d) { broken.push(broke("Esc did not end the freeze")) }
         if d.frames != 0 && !(is_on(d) && d.frames == bit(d.turn)) { broken.push(broke("a frame outlived its session")) }
+        if d.clicked && is_on(d) && d.answer == .None { broken.push(broke("a click got no answer")) }
         if d.leaked { broken.push(broke("exported before the search")) }
         if d.waiting && (!is_on(d) || d.stage == .Everything) { broken.push(broke("a click was never answered")) }
+        if d.answer == .Copied && !has(d.searched, d.turn) { broken.push(broke("copied before the search")) }
         if d.piece != (d.stage == .Drag) { broken.push(broke("a piece without a drag")) }
     }
 }
@@ -195,6 +209,7 @@ priv struct RealDesk {
     session: Session = Session {}
     seen: Desk = Desk { stage: .Idle }
     deaf_to_uncover: bool = false
+    lifts: bool = true
 }
 
 priv fn RealDesk.tell(mut r: RealDesk, event: Event, hit: bool) {
@@ -206,12 +221,14 @@ priv fn RealDesk.tell(mut r: RealDesk, event: Event, hit: bool) {
             .Cover => { r.seen.covered = true }
             .Capture { turn } => { r.seen.asked = r.seen.asked | bit(turn.to_u8()) }
             .Show { turn } => { r.seen.reading = r.seen.reading | bit(turn.to_u8()) }
-            .Copy => { if !has(r.seen.searched, r.seen.turn) { r.seen.leaked = true } }
+            .Copy => { r.seen.answer = .Copied }
             .Retry => { retry = true }
-            .Wait | .Miss => {}
+            .Wait => { r.seen.answer = .Waiting }
+            .Miss => { r.seen.answer = .Missed }
             .Lift => {
-                r.seen.piece = true
+                r.seen.piece = r.lifts
                 if !has(r.seen.searched, r.seen.turn) { r.seen.leaked = true }
+                if !r.lifts { r.tell(.DragEnded, false) }
             }
             .Uncover => { if !r.deaf_to_uncover { r.seen.covered = false } }
             .Forget { turn } => { r.seen.frames = r.seen.frames & ~bit(turn.to_u8()) }
@@ -239,7 +256,7 @@ priv fn RealDesk.can(r: RealDesk, a: Move) -> bool {
         .Arrive { turn } | .Fail { turn } => has(r.seen.asked, turn)
         .Read { turn, .. } => has(r.seen.reading, turn)
         .ReadMore { turn, .. } | .Settle { turn, .. } => has(r.seen.seeking, turn)
-        .Pull => !r.seen.button
+        .Pull { .. } => !r.seen.button
         .Drop | .DropUnseen => r.seen.button
         .Escape | .Click { .. } | .Interrupt | .Type | .Check | .Rest => true
     }
@@ -255,6 +272,8 @@ impl verify.Sut<Desk, Move> for RealDesk {
     fn apply(mut sut: Self, a: Move) fails { verify.Refused } {
         if !sut.can(a) { fail verify.Refused {} }
         sut.seen.escaped = a is .Escape
+        sut.seen.clicked = a is .Click { .. }
+        sut.seen.answer = .None
         match a {
             .Press => sut.tell(.KeyDown, false)
             .Escape => sut.tell(.Escaped, false)
@@ -279,8 +298,9 @@ impl verify.Sut<Desk, Move> for RealDesk {
                 sut.tell(.Settled { turn: turn.to_u64() }, hit)
             }
             .Click { hit } => sut.tell(.Picked { found: hit }, hit)
-            .Pull => {
+            .Pull { lifts } => {
                 sut.seen.button = true
+                sut.lifts = lifts
                 sut.tell(.Pulled, false)
             }
             .Drop => {
@@ -335,6 +355,9 @@ test "each planted model bug is caught by the promise it breaks" {
     verify.breaks("overlay lets clicks through", explored(.OpenOverlay), kind: .Some(.Custom("a click can reach the app"))).assert_caught()
     verify.breaks("Esc ignored", explored(.DeafEscape), kind: .Some(.Custom("Esc did not end the freeze"))).assert_caught()
     verify.breaks("early click forgotten", explored(.LostClick), kind: .Some(.Custom("a click was never answered"))).assert_caught()
+    verify.breaks("click met with silence", explored(.SilentMiss), kind: .Some(.Custom("a click got no answer"))).assert_caught()
+    verify.breaks("copy before the search", explored(.EarlyCopy), kind: .Some(.Custom("copied before the search"))).assert_caught()
+    verify.breaks("refused drag still held", explored(.GhostDrag), kind: .Some(.Custom("a piece without a drag"))).assert_caught()
     verify.breaks("left alone, never ends", lives(.NoRest), kind: .Some(.Liveness)).assert_caught()
     verify.breaks("drag never ends", lives(.StuckDrag), kind: .Some(.Liveness)).assert_caught()
 }

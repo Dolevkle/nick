@@ -1,0 +1,222 @@
+namespace nick
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Held { Nothing, Quick, Close }
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Reader { Unasked, Reading, Looked { saw_layout: bool }, Done }
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Answers { Away, Landed, Told }
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Desktop {
+    held: Held = .Nothing
+    hides: bool = false
+    knows_layout: bool = false
+    quick: Reader = .Unasked
+    close: Reader = .Unasked
+    regroup_quick: bool = false
+    regroup_close: bool = false
+    layout: Answers = .Away
+    has_objects: bool = false
+    is_full: bool = false
+    has_found: bool = false
+    fell_back: bool = false
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Turn {
+    Ask
+    Glance { look: Pass }
+    Arrive { look: Pass, finds: bool }
+    Land
+    Tell
+    Regrouped { look: Pass, finds: bool }
+    SeeObjects
+}
+
+@derive(Copy, Eq)
+priv enum Slip { None, NewestWinsAll, LastWins, LayoutOnce, EagerlyFull }
+
+@derive(Copy)
+priv struct Order { slip: Slip = .None }
+
+priv fn reader(d: Desktop, look: Pass) -> Reader { if look == .Quick { d.quick } else { d.close } }
+
+priv fn with_reader(d: Desktop, look: Pass, now: Reader) -> Desktop { if look == .Quick { Desktop { quick: now, ..d } } else { Desktop { close: now, ..d } } }
+
+priv fn is_held(d: Desktop, look: Pass) -> bool { d.held == (if look == .Quick { Held.Quick } else { .Close }) }
+
+priv fn regrouping(d: Desktop) -> Desktop {
+    if d.layout != .Told || d.knows_layout { return d }
+    match d.held {
+        .Nothing => d
+        .Quick => Desktop { regroup_quick: true, ..d }
+        .Close => Desktop { regroup_close: true, ..d }
+    }
+}
+
+priv fn settled(o: Order, d: Desktop) -> Desktop { Desktop { is_full: (d.held != .Nothing || o.slip == .EagerlyFull) && d.has_objects, ..d } }
+
+priv fn followed(o: Order, d: Desktop, a: Turn) -> Option<Desktop> {
+    match a {
+        .Ask => if d.quick == .Unasked { .Some(Desktop { quick: .Reading, ..d }) } else if d.close == .Unasked { .Some(Desktop { close: .Reading, ..d }) } else { .None }
+        .Glance { look } => if reader(d, look) == .Reading { .Some(with_reader(d, look, .Looked { saw_layout: d.layout != .Away })) } else { .None }
+        .Arrive { look, finds } => {
+            let .Looked { saw_layout } = reader(d, look) else { return .None }
+            let read = Desktop { has_found: d.has_found || finds, ..with_reader(d, look, .Done) }
+            let is_newest = look == .Close || d.held == .Nothing || o.slip == .LastWins
+            if !is_newest { return .Some(Desktop { hides: d.hides || finds && o.slip != .NewestWinsAll, ..read }) }
+            let next = Desktop { held: if look == .Quick { .Quick } else { .Close }, hides: d.hides || finds, knows_layout: saw_layout, fell_back: look == .Quick && d.held == .Close, ..read }
+            .Some(settled(o, if o.slip == .LayoutOnce { next } else { regrouping(next) }))
+        }
+        .Land => if d.layout == .Away { .Some(Desktop { layout: .Landed, ..d }) } else { .None }
+        .Tell => if d.layout == .Landed { .Some(regrouping(Desktop { layout: .Told, ..d })) } else { .None }
+        .Regrouped { look, finds } => {
+            if !(if look == .Quick { d.regroup_quick } else { d.regroup_close }) { return .None }
+            let rest = if look == .Quick { Desktop { regroup_quick: false, ..d } } else { Desktop { regroup_close: false, ..d } }
+            .Some(Desktop { knows_layout: d.knows_layout || is_held(d, look), hides: d.hides || finds, has_found: d.has_found || finds, ..rest })
+        }
+        .SeeObjects => .Some(settled(o, Desktop { has_objects: true, ..d }))
+    }
+}
+
+priv fn slipped(move name: str) -> verify.FailureId { verify.FailureId.invariant("shelf", .Custom(name)) }
+
+impl verify.Model<Desktop, Turn> for Order {
+    fn init(_m: Self, mut out: Vec<Desktop>) { out.push(Desktop {}) }
+    fn actions(_m: Self, _s: Desktop, mut out: Vec<Turn>) {
+        for a in [Turn.Ask, .Land, .Tell, .SeeObjects] { out.push(a) }
+        for look in [Pass.Quick, .Close] {
+            out.push(.Glance { look })
+            for finds in [false, true] {
+                out.push(.Arrive { look, finds })
+                out.push(.Regrouped { look, finds })
+            }
+        }
+    }
+    fn step(m: Self, s: Desktop, a: Turn) -> Option<Desktop> { followed(m, s, a) }
+    fn check(_m: Self, d: Desktop, mut broken: Vec<verify.FailureId>) {
+        let is_busy = d.regroup_quick || d.regroup_close || d.quick == .Reading || d.quick is .Looked { .. } || d.close == .Reading || d.close is .Looked { .. }
+        if d.has_found && !d.hides { broken.push(slipped("a found detail shows again")) }
+        if d.fell_back { broken.push(slipped("an older reading replaced a newer one")) }
+        if !is_busy && d.layout == .Told && d.held != .Nothing && !d.knows_layout { broken.push(slipped("what the apps answered was lost")) }
+        if d.is_full && (d.held == .Nothing || !d.has_objects) { broken.push(slipped("called complete too early")) }
+    }
+}
+
+impl verify.Named<Turn> for Order {
+    fn action_name(_m: Self, a: Turn) -> str { "$a" }
+}
+
+priv struct RealShelf {
+    shelf: Shelf
+    seen: Desktop
+    due_quick: Option<Regroup>
+    due_close: Option<Regroup>
+    drops_regroups: bool
+}
+
+priv fn sheet(text: str, finds: bool) -> Page {
+    let area = Area { x: 40, y: 40, w: 200, h: 18 }
+    let line = Line.from_words([Word { text: text.clone(), area }])
+    let lines: Vec<Line> = [line]
+    if finds { lines.push(Line.from_words([Word { text: "jane@example.com", area: Area { x: 40, y: 400, w: 200, h: 18 } }])) }
+    Page.read(FRAME, lines, lines, [])
+}
+
+priv fn name_of(look: Pass) -> str { if look == .Quick { "quick" } else { "close" } }
+
+priv fn RealShelf.collect(mut r: RealShelf) {
+    while r.shelf.next_regroup() is .Some(due) {
+        if r.drops_regroups { continue }
+        if due.page.block(0) is .Some(block) && block.layout().text == "quick" { r.due_quick = .Some(due) } else { r.due_close = .Some(due) }
+    }
+}
+
+impl verify.Sut<Desktop, Turn> for RealShelf {
+    fn reset(mut sut: Self) {
+        sut.shelf.clear(1)
+        sut.seen = Desktop {}
+        sut.due_quick = .None
+        sut.due_close = .None
+    }
+    fn apply(mut sut: Self, a: Turn) fails { verify.Refused } {
+        match a {
+            .Ask => {
+                if sut.seen.close != .Unasked { fail verify.Refused {} }
+                let .Some(look) = sut.shelf.ask(0) else { fail verify.Refused {} }
+                sut.seen = with_reader(sut.seen, look, .Reading)
+            }
+            .Glance { look } => {
+                if reader(sut.seen, look) != .Reading { fail verify.Refused {} }
+                sut.seen = with_reader(sut.seen, look, .Looked { saw_layout: sut.seen.layout != .Away })
+            }
+            .Arrive { look, finds } => {
+                let .Looked { saw_layout } = reader(sut.seen, look) else { fail verify.Refused {} }
+                let was = sut.observe().held
+                sut.seen = Desktop { has_found: sut.seen.has_found || finds, ..with_reader(sut.seen, look, .Done) }
+                sut.shelf.put(sheet(name_of(look), finds), look, saw_layout)
+                sut.seen.fell_back = was == .Close && sut.observe().held == .Quick
+            }
+            .Land => {
+                if sut.seen.layout != .Away { fail verify.Refused {} }
+                sut.seen.layout = .Landed
+            }
+            .Tell => {
+                if sut.seen.layout != .Landed { fail verify.Refused {} }
+                sut.seen.layout = .Told
+                sut.shelf.hear_layout()
+            }
+            .Regrouped { look, finds } => {
+                let .Some(due) = (if look == .Quick { sut.due_quick.clone() } else { sut.due_close.clone() }) else { fail verify.Refused {} }
+                if look == .Quick { sut.due_quick = .None } else { sut.due_close = .None }
+                sut.seen.has_found = sut.seen.has_found || finds
+                sut.shelf.put_grouped(sheet(name_of(look), finds), due.reads)
+            }
+            .SeeObjects => {
+                let _ = sut.shelf.find_objects(0)
+                sut.seen.has_objects = true
+            }
+        }
+        sut.collect()
+    }
+    fn observe(sut: Self) -> Desktop {
+        let out = Desktop { regroup_quick: sut.due_quick.is_some(), regroup_close: sut.due_close.is_some(), knows_layout: sut.shelf.knows_layout(0), is_full: sut.shelf.is_full(), ..sut.seen }
+        let .Some(page) = sut.shelf.page(0) else { return out }
+        let .Some(block) = page.block(0) else { return out }
+        Desktop { held: if block.layout().text == "quick" { .Quick } else { .Close }, hides: !page.secrets().areas().is_empty(), ..out }
+    }
+}
+
+priv fn real_shelf(drops_regroups: bool) -> RealShelf {
+    let shelf = Shelf.empty()
+    shelf.clear(1)
+    RealShelf { shelf, seen: Desktop {}, due_quick: .None, due_close: .None, drops_regroups }
+}
+
+test "whatever order readings end in, a found detail stays hidden, the newest text wins and no answer is lost" {
+    let space = verify.spec<Order, Desktop, Turn>(Order {}).explore(.{ name: "shelf", deadlock: true })
+    assert space.is_exhausted()
+    assert space.states_len() > 200
+}
+
+test "the real shelf does what its model says on every edge" {
+    let sp = verify.spec<Order, Desktop, Turn>(Order {})
+    let space = sp.explore(.{ name: "shelf", deadlock: true })
+    let real = real_shelf(false)
+    sp.conform(space, mut real, .{ name: "real shelf" })
+}
+
+priv fn followed_all(slip: Slip) -> verify.Proof<Turn> { verify.spec<Order, Desktop, Turn>(Order { slip }).try_explore(.{ name: "shelf", deadlock: true }).verdict }
+
+test "each planted slip in the shelf is caught by the promise it breaks" {
+    verify.breaks("late reading ignored whole", followed_all(.NewestWinsAll), kind: .Some(.Custom("a found detail shows again"))).assert_caught()
+    verify.breaks("last to end wins", followed_all(.LastWins), kind: .Some(.Custom("an older reading replaced a newer one"))).assert_caught()
+    verify.breaks("apps heard only once", followed_all(.LayoutOnce), kind: .Some(.Custom("what the apps answered was lost"))).assert_caught()
+    verify.breaks("complete without words", followed_all(.EagerlyFull), kind: .Some(.Custom("called complete too early"))).assert_caught()
+    let sp = verify.spec<Order, Desktop, Turn>(Order {})
+    let real = real_shelf(true)
+    verify.breaks("regroups lost on the way", sp.try_conform(sp.explore(.{ name: "shelf", deadlock: true }), mut real, .{ name: "real shelf" }), kind: .Some(.ConformDrift)).assert_caught()
+}

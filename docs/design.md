@@ -37,6 +37,8 @@ has one owner, and the three things Nick is about are the three things `pkg/ui` 
 | `secret` | Finding emails and card numbers | `Secrets.scan` |
 | `conceal` | Destroying private pixels | `Picture.conceal` |
 | `page` | Everything found on one frozen frame, with its secrets | `Page.read` |
+| `shelf` | Which reading of each screen counts, and when everything is read | `Shelf.put`, `Shelf.next_regroup` |
+| `approval` | What to do when Nick may not look | `Approval.step` |
 | `grab` | The only thing that can leave Nick | `Grab.from_block`, `from_table`, `from_cutout`, each for the whole piece or a `Slice` of it |
 | `guide` | What the screen tells the person to do next | `Guide.hint`, `Hint.line` |
 | `diary` | What the opt-in timing log may say | `Note.line` |
@@ -48,7 +50,12 @@ from another frame is refused. That is how nothing leaves before the search.
 ## Threads
 
 macOS needs its main thread for windows and drags. A drag blocks that thread, so Nick's loop runs on a
-second one. A third reads the page and prepares the grab, so slow reading never costs a frame.
+second one. Two more read pages and prepare the grab, so slow reading never costs a frame.
+
+Two readers can end in any order, and the apps can answer at any moment between them. `Shelf` settles that. The close
+reading always beats the quick one. A private detail that any reading found stays hidden, even when that reading came
+too late to be used. When the apps answer while a page is being read, the page is grouped again. Nick lost both the late
+detail and the late answer until `nick/shelf_model_tests.blood` tried every order.
 
 ## Reading text
 
@@ -146,7 +153,8 @@ answered as soon as a step finds something there, or finds that nothing is.
 `nick/session_model_tests.blood` describes the same session a second time, separately. `verify` visits all
 of the more than 1,000 states it can reach, proves the promises, and replays every edge on the real `Session`.
 Two limits: it covers up to three freezes, and it drives a pretend desktop. That macOS obeys the commands is not
-proved. `tools/live.sh` samples it.
+proved. `tools/live.sh` samples it. The model also checks that every click gets an answer, that nothing is copied before
+the search, and that a drag macOS refuses leaves no piece behind.
 
 ## Teaching itself
 
@@ -221,7 +229,10 @@ before this change is a stranger again and says that it is not approved.
 clears it once and asks. If the person said no to this same Nick, that answer stays. While it waits, Nick starts itself
 as a short-lived helper every two seconds, because a running app can keep hearing the old answer. When the helper may
 look, Nick opens again, at most once. Nick clears nothing when another program started it, since macOS then answers for
-that program. Accessibility uses the same clearing when the person asks for it from the menu.
+that program. `nick/approval_model_tests.blood` runs the real `Approval.step` through every order of installing two
+builds, starting, quitting and switching. It proves that Nick asks once, never clears an approval that works, never
+opens itself twice, and sees after one look when it is switched on. How macOS keeps its list is our own description
+there, not a proof about macOS. Accessibility uses the same clearing when the person asks for it from the menu.
 
 ## What the prototypes showed
 

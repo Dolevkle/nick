@@ -6,13 +6,13 @@ priv const MARKS_ROOM: u64 = 12000
 priv const LETTERS_ROOM: u64 = 16000
 
 pub enum Job {
-    Read { frame: nick.FrameId, place: Place, is_first: bool }
+    Read { frame: nick.FrameId, place: Place, pass: nick.Pass }
     Make(Order)
     Group { page: nick.Page, place: Place, reads: u64 }
 }
 
 pub enum Found {
-    Page { page: nick.Page, figures: Vec<Thing>, is_first: bool }
+    Page { page: nick.Page, figures: Vec<Thing>, pass: nick.Pass, knows_layout: bool }
     Made(Made)
     Grouped { page: nick.Page, reads: u64 }
 }
@@ -59,12 +59,13 @@ priv fn Post.finish(p: Post, job: Job) needs { Mac, std.tasks.Tasks } {
         }
         .Group { page, place, reads } => {
             let .Some(picture) = whole_picture(page.frame().display, place.shown().frame(), 1) else { return }
-            .Grouped { page: grouped(page, picture, place), reads }
+            .Grouped { page: grouped(page, picture, place, nodes_on(page.frame().display)), reads }
         }
-        .Read { frame, place, is_first } => {
-            let .Some(seen) = see(frame.display, place, is_first) else { return }
-            let page = grouped(nick.Page.read(frame, seen.first, seen.lines, seen.tables), seen.picture, place)
-            .Page { page, figures: if is_first { figures_on(page, seen.picture, place) } else { [] }, is_first }
+        .Read { frame, place, pass } => {
+            let .Some(seen) = see(frame.display, place, pass == .Quick) else { return }
+            let nodes = nodes_on(frame.display)
+            let page = grouped(nick.Page.read(frame, seen.first, seen.lines, seen.tables), seen.picture, place, nodes)
+            .Page { page, figures: if pass == .Quick { figures_on(page, seen.picture, place) } else { [] }, pass, knows_layout: !nodes.is_empty() }
         }
     }
     let turn = found.turn()
@@ -72,13 +73,15 @@ priv fn Post.finish(p: Post, job: Job) needs { Mac, std.tasks.Tasks } {
     Mac.found(turn, 0)
 }
 
-priv fn grouped(page: nick.Page, picture: nick.Picture, place: Place) -> nick.Page needs { Mac } {
-    let display = page.frame().display
+priv fn nodes_on(display: u32) -> Vec<nick.Node> needs { Mac } {
     let nothing: Vec<i32> = []
     let numbers: Vec<i32> = Vec.filled<i32>(Mac.nodes(display, mut nothing), 0)
     let _ = Mac.nodes(display, mut numbers)
+    nodes_from(numbers)
+}
+
+priv fn grouped(page: nick.Page, picture: nick.Picture, place: Place, nodes: [nick.Node]) -> nick.Page {
     let unit = std.num.max(place.scale.to_i64(), 1)
-    let nodes = nodes_from(numbers)
     let things = nick.Things.read(page, nick.shapes_in(picture, unit), page.passages(picture, nodes), nodes, picture.bounds(), unit)
     page.with_things(things)
 }

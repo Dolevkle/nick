@@ -64,7 +64,7 @@ priv fn read_still(path: str, scale: f64) -> nick.mac.Desk needs { nick.mac.Mac,
 
 priv fn score(path: str, scale: f64, is_home: bool) -> bool needs { nick.mac.Mac, std.sys.Stdio, std.sys.Fs, std.mem.Arena, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let desk = read_still(path, scale)?
-    let .Some(page) = desk.pages()[0].clone() else { return false }
+    let .Some(page) = desk.page(0) else { return false }
     let hauls = hauls_of(page)
     let truth = std.sys.Fs.read_text(path.replace(".png", ".truth"))?
     let parts = path.split("/")
