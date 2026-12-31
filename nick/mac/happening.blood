@@ -74,6 +74,7 @@ pub fn nodes_from(numbers: [i32]) -> Vec<nick.Node> {
 priv const MARK_FIELDS: u64 = 12
 priv const CELL: i32 = 1
 priv const TURNED: i32 = 2
+priv const TILE: i32 = 3
 
 pub struct Reading {
     pub lines: Vec<nick.Line>
@@ -88,6 +89,7 @@ pub fn Reading.from_marks(marks: [i32], letters: [u8]) -> Reading {
     let words: Vec<nick.Word> = []
     let group: i32 = -1
     let at: u64 = 0
+    let tiles: Vec<nick.Tile> = []
     while at + MARK_FIELDS <= marks.len() {
         let m = marks[at..at + MARK_FIELDS]
         at += MARK_FIELDS
@@ -95,6 +97,12 @@ pub fn Reading.from_marks(marks: [i32], letters: [u8]) -> Reading {
         let from = std.num.min(m[10].to_u64(), letters.len())
         let to = std.num.clamp(m[11].to_u64(), from, letters.len())
         let text = std.text.from_utf8_lossy(letters[from..to])
+        if m[0] == TILE {
+            if !words.is_empty() { lines.push(nick.Line.from_words(std.mem.take(mut words))) }
+            if !tiles.is_empty() { tiles[tiles.len() - 1].lines = std.mem.take(mut lines) }
+            tiles.push(nick.Tile { area, lines: [] })
+            continue
+        }
         if m[0] != CELL {
             if m[0] == TURNED { turned.push(area) }
             if m[1] != group && !words.is_empty() { lines.push(nick.Line.from_words(std.mem.take(mut words))) }
@@ -113,5 +121,9 @@ pub fn Reading.from_marks(marks: [i32], letters: [u8]) -> Reading {
         })
     }
     if !words.is_empty() { lines.push(nick.Line.from_words(move words)) }
+    if !tiles.is_empty() {
+        tiles[tiles.len() - 1].lines = std.mem.take(mut lines)
+        lines = nick.joined_tiles(tiles)
+    }
     Reading { lines, tables, turned }
 }

@@ -83,10 +83,10 @@ someone determined to hide a call.
 |---|---|
 | The app and its Swift library build | `tools/build.sh`, inside the gate, into `build/check` so the app you use is not replaced while it runs |
 | One approval lasts for the next build, and a stranger cannot use it | `tools/keeps_approval.sh`, inside the gate |
-| Reading stays accurate and no private detail gets out | `tools/screens.sh` |
+| Reading stays accurate and no private detail gets out, at five screen sizes | `tools/screens.sh` |
 | Rows, sentences and paragraphs match what a page says | `tools/audit/read.sh`, then `tools/audit/run.sh`. It reports and has no limit |
 | A password field hides what is under it, in the picture and in the text | `nick/things_tests.blood` |
-| A session leaves nothing behind in the real Mac code, and a stale page or grab is refused | `nick/mac/desk_tests.blood`, on a still picture |
+| A session leaves nothing behind in the real Mac code, and a stale page or grab is refused. What one reading hid stays hidden, and a late reading never replaces a newer one | `nick/mac/desk_tests.blood`, on a still picture |
 | The freeze is fast, clicks and keys stop at the overlay, Esc ends it, the drop arrives | `tools/live.sh` |
 
 The screens and the audit need Chrome, and the live run needs an unlocked screen. CI runs none of them.

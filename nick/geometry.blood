@@ -52,6 +52,10 @@ pub fn Display.frame(d: Display) -> Area {
     }
 }
 
+priv const SHARP: f64 = 2.0
+
+pub fn Display.growth(d: Display) -> i64 { if d.scale < SHARP { 2 } else { 1 } }
+
 pub fn display_under(displays: [Display], at: Point) -> u32 {
     for i in 0..displays.len() { if displays[i].frame().contains(displays[i].to_pixel(at)) { return i.to_u32() } }
     0
@@ -70,6 +74,12 @@ pub fn Area.right(a: Area) -> i64 { a.x + a.w }
 pub fn Area.bottom(a: Area) -> i64 { a.y + a.h }
 
 pub fn Area.middle(a: Area) -> Pixel { Pixel { x: a.x + a.w / 2, y: a.y + a.h / 2 } }
+
+pub fn Area.shrunk(a: Area, by: i64) -> Area {
+    let x = a.x.div_floor(by)
+    let y = a.y.div_floor(by)
+    Area { x, y, w: -(-a.right()).div_floor(by) - x, h: -(-a.bottom()).div_floor(by) - y }
+}
 
 pub fn Area.clipped(a: Area, b: Area) -> Area {
     let x = std.num.max(a.x, b.x)

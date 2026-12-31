@@ -9,6 +9,8 @@ pub struct Cell {
     pub area: Area = Area { x: 0, y: 0, w: 0, h: 0 }
 }
 
+pub fn Cell.shrunk(c: Cell, by: i64) -> Cell { Cell { area: c.area.shrunk(by), ..c.clone() } }
+
 @derive(Eq, Show)
 pub struct Table {
     priv rows: Vec<Vec<str>>

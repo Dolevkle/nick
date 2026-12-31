@@ -31,6 +31,7 @@ pub shareable extern service Mac {
     fn nodes(display: u32, mut out: [i32]) -> u64 = "nick_nodes"
     fn object(display: u32, index: u64, mut area: [i32], mut alpha: [u8]) -> u64 = "nick_object"
     fn read_pixels(display: u32, x: i64, y: i64, width: i64, height: i64, mut rgba: [u8]) -> bool = "nick_read_pixels"
+    fn read_grown(display: u32, x: i64, y: i64, width: i64, height: i64, mut rgba: [u8]) -> bool = "nick_read_grown"
     fn read_part(width: i64, height: i64, rgba: [u8], mut marks: [i32], mut letters: [u8]) -> u64 = "nick_read_part"
     fn write_pixels(display: u32, x: i64, y: i64, width: i64, height: i64, rgba: [u8]) -> bool = "nick_write_pixels"
     fn convert_to_srgb(display: u32, width: u64, height: u64, mut rgba: [u8]) = "nick_to_srgb"

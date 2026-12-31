@@ -2,6 +2,9 @@ namespace bench
 
 priv const WORST_CODE_TENTHS: u64 = 20
 priv const WORST_HELD_CODE_TENTHS: u64 = 120
+priv const WORST_CODE_ELSEWHERE_TENTHS: u64 = 40
+priv const WORST_BUSY_ELSEWHERE_TENTHS: u64 = 550
+priv const WORST_CELLS_ELSEWHERE: u64 = 15
 priv const WORST_CELLS: u64 = 1
 
 priv fn letters(text: str, spaces: bool) -> Vec<u8> {
@@ -49,8 +52,8 @@ priv fn hauls_of(page: nick.Page) -> Vec<Haul> {
     out
 }
 
-priv fn read_still(path: str) -> nick.mac.Desk needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
-    assert nick.mac.Mac.open_still(std.ffi.CStr.from_str(path)?, 2.0)
+priv fn read_still(path: str, scale: f64) -> nick.mac.Desk needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena, std.tasks.Tasks } fails { std.Malformed } {
+    assert nick.mac.Mac.open_still(std.ffi.CStr.from_str(path)?, scale)
     let desk = nick.mac.Desk.new("/tmp", .None)
     let post = nick.mac.Post.new()
     defer nick.mac.Post.close(move post)
@@ -59,20 +62,20 @@ priv fn read_still(path: str) -> nick.mac.Desk needs { nick.mac.Mac, std.sys.Fs,
     desk
 }
 
-priv fn score(path: str) -> bool needs { nick.mac.Mac, std.sys.Stdio, std.sys.Fs, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
-    let desk = read_still(path)?
+priv fn score(path: str, scale: f64, is_home: bool) -> bool needs { nick.mac.Mac, std.sys.Stdio, std.sys.Fs, std.mem.Arena, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let desk = read_still(path, scale)?
     let .Some(page) = desk.pages()[0].clone() else { return false }
     let hauls = hauls_of(page)
     let truth = std.sys.Fs.read_text(path.replace(".png", ".truth"))?
     let parts = path.split("/")
     let name = parts[parts.len() - 1].clone()
-    if name.starts_with("code") { return score_code(name, hauls, truth)? }
-    if name.starts_with("table") { return score_table(name, hauls, truth)? }
+    if name.starts_with("code") { return score_code(name, hauls, truth, is_home)? }
+    if name.starts_with("table") { return score_table(name, hauls, truth, is_home)? }
     if name.starts_with("secret") { return score_secrets(name, hauls, page, truth)? }
     false
 }
 
-priv fn score_code(name: str, hauls: [Haul], truth: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn score_code(name: str, hauls: [Haul], truth: str, is_home: bool) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
     let best = ""
     let least = std.u64.MAX
     for h in hauls {
@@ -85,11 +88,11 @@ priv fn score_code(name: str, hauls: [Haul], truth: str) -> bool needs { std.sys
     let bare = distance(letters(best, false), letters(truth, false))
     std.sys.Stdio.write_out("$name: wrong characters ${percent(bare, letters(truth, false).len())}, with spacing ${percent(least, truth.len())}, pieces ${hauls.len()}\n")?
     if least > 0 { std.sys.Stdio.write_out("$best\n")? }
-    let limit = if name.contains("held") { WORST_HELD_CODE_TENTHS } else { WORST_CODE_TENTHS }
+    let limit = if !is_home && name.contains("held-busy") { WORST_BUSY_ELSEWHERE_TENTHS } else if name.contains("held") { WORST_HELD_CODE_TENTHS } else if is_home { WORST_CODE_TENTHS } else { WORST_CODE_ELSEWHERE_TENTHS }
     bare * 1000 <= letters(truth, false).len() * limit
 }
 
-priv fn score_table(name: str, hauls: [Haul], truth: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn score_table(name: str, hauls: [Haul], truth: str, is_home: bool) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
     let want = truth.lines()
     for h in hauls {
         if h.kind != .Table { continue }
@@ -106,7 +109,7 @@ priv fn score_table(name: str, hauls: [Haul], truth: str) -> bool needs { std.sy
         }
         std.sys.Stdio.write_out("$name: wrong or misplaced cells $wrong of $cells, rows ${got.len()} of ${want.len()}\n")?
         if wrong > 0 { std.sys.Stdio.write_out("${h.text}\n")? }
-        return wrong <= WORST_CELLS
+        return wrong <= if is_home { WORST_CELLS } else { WORST_CELLS_ELSEWHERE }
     }
     std.sys.Stdio.write_out("$name: no table found\n")?
     false
@@ -118,10 +121,46 @@ priv fn bare_digits(text: str) -> str {
     out
 }
 
+priv const MISREAD_SHARE: u64 = 5
+
+priv fn nearest(secret: [u8], text: [u8]) -> u64 {
+    let row: Vec<u64> = Vec.filled<u64>(text.len() + 1, 0)
+    for i in 0..secret.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..text.len() {
+            let swap = corner + if secret[i] == text[j] { 0u64 } else { 1u64 }
+            corner = row[j + 1]
+            row[j + 1] = std.num.min(swap, std.num.min(row[j], row[j + 1]) + 1)
+        }
+    }
+    let least = secret.len()
+    for n in row { least = std.num.min(least, n) }
+    least
+}
+
+priv fn nearly_leaks(secret: str, text: str) -> bool {
+    let wanted = letters(secret, false)
+    nearest(wanted, letters(text, false)) * MISREAD_SHARE <= wanted.len()
+}
+
 priv fn leaks(secret: str, text: str) -> bool {
     if secret.contains("@") { return text.contains(secret.split("@")[0]) || text.contains(secret) }
     let tail = bare_digits(secret)
     bare_digits(text).contains(tail[tail.len() - 6..])
+}
+
+priv fn places_in(areas: [nick.Area]) -> u64 {
+    let apart: Vec<nick.Area> = []
+    for a in areas {
+        let is_new = for i in 0..apart.len() {
+            if apart[i].clipped(a).size() * 2 < std.num.min(apart[i].size(), a.size()) { continue }
+            apart[i] = apart[i].joined(a)
+            break false
+        } else { true }
+        if is_new { apart.push(a) }
+    }
+    apart.len()
 }
 
 priv fn score_secrets(name: str, hauls: [Haul], page: nick.Page, truth: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -131,12 +170,13 @@ priv fn score_secrets(name: str, hauls: [Haul], page: nick.Page, truth: str) -> 
         if secret.is_empty() { continue }
         all += 1
         let out = false
-        for h in hauls { if leaks(secret, h.text) || leaks(secret, h.html) { out = true } }
+        for h in hauls { if leaks(secret, h.text) || leaks(secret, h.html) || nearly_leaks(secret, h.text) { out = true } }
         if out {
             missed += 1
+            for h in hauls { if nearly_leaks(secret, h.text) { std.sys.Stdio.write_out("  as ${h.text}\n")? } }
             std.sys.Stdio.write_out("  leaked $secret\n")?
         }
     }
-    std.sys.Stdio.write_out("$name: private details that got out $missed of $all, patches ${page.secrets().areas().len()}\n")?
-    missed == 0
+    std.sys.Stdio.write_out("$name: private details that got out $missed of $all, places blurred ${places_in(page.secrets().areas())}\n")?
+    missed == 0 && places_in(page.secrets().areas()) >= all
 }

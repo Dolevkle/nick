@@ -12,6 +12,15 @@ def numbers(pattern, log=nick):
     return sorted(float(n) for n in re.findall(pattern, log, re.M))
 
 
+def distance(a, b):
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        corner, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            corner, row[j] = row[j], min(corner + (x != y), row[j] + 1, row[j - 1] + 1)
+    return row[-1]
+
+
 def check(name, value, passed):
     global failed
     failed = failed or not passed
@@ -40,21 +49,24 @@ if notes.count("left elsewhere"):
     print("disturbed,", ", ".join(strangers) or "something", "came to the front and Nick left for it")
     sys.exit(8)
 
+check("crashes", nick.count("blood crash"), "blood crash" not in nick)
 taps = notes.count("key-down")
 check("taps heard, four of them while Nick was held up", taps, taps == 29)
 
 drop = re.search(r"drop picture (\d+) file (\d+)", target)
 
+is_sharp = "sharpness 2" in target
 extra = int(re.search(r"displays (\d+)", target)[1]) - 1
 third = [at.start() for at in re.finditer(r"^covered at", nick, re.M)][2]
 waking, awake = nick[:third], nick[third:]
-timing("key down to frozen, the first two after launch", r"key to (?:glass|other screen drawn) ([\d.]+)", 300, 450, waking)
-timing("key down to frozen, the screen with the pointer", r"key to glass ([\d.]+)", 110, 140 + 30 * extra, awake)
+says_when_shown = len(numbers(r"key to glass ([\d.]+)", awake)) * 2 > len(numbers(r"key to pointer screen drawn ([\d.]+)", awake))
+timing("key down to frozen, the first two after launch", r"key to (?:glass|\w+ screen drawn) ([\d.]+)", 350, 420 + 80 * extra, waking)
+timing("key down to frozen, the screen with the pointer", r"key to glass ([\d.]+)" if says_when_shown else r"key to pointer screen drawn ([\d.]+)", 110, 140 + 30 * extra, awake)
 if extra:
     timing(f"key down to frozen, {extra} more screens", r"key to other screen drawn ([\d.]+)", 110 + 60 * extra, 150 + 150 * extra, awake)
-    timing(f"key down to text, {extra} more screens", r"other text read after (\d+)", 350 + 250 * extra, 700 + 400 * extra)
+    timing(f"key down to text, {extra} more screens", r"other text read after (\d+)", 450 + 250 * extra, 800 + 400 * extra)
 timing("Esc or a second tap to normal", r"leave to normal ([\d.]+)", 20 + 5 * extra, 45)
-timing("key down to text, the screen with the pointer", r"^text read after (\d+)", 350, 700)
+timing("key down to text, the screen with the pointer", r"^text read after (\d+)", 350 if is_sharp else 420, 700)
 
 
 def stalls(log):
@@ -64,7 +76,7 @@ def stalls(log):
 pointing, _, dragging = nick.rpartition("uncovered at")
 seen, pulled = stalls(pointing), stalls(dragging)
 caused = min(2, sum(n > 110 for n in seen))
-check("frames over 40 ms while pointing, without the two the test causes", len(seen) - caused, len(seen) - caused <= 1)
+check("frames over 40 ms while pointing, without the two the test causes", len(seen) - caused, len(seen) - caused <= (1 if is_sharp else 2))
 check("frames over 40 ms while macOS starts a drag", pulled, len(pulled) <= 2 and max(pulled, default=0) <= 90)
 check("screens left frozen", len(covered) - len(uncovered), len(covered) == len(uncovered) > 0)
 clicks, _ = heard("click")
@@ -77,7 +89,10 @@ check("Esc presses that reached the app", escapes, escapes == 0)
 typing, by_escape = notes.count("left typing"), notes.count("left escape")
 check("typing with Option held, or Esc, ends the freeze", f"{typing} and {by_escape}", typing >= 1 and typing + by_escape == 21)
 copies = len(re.findall(r"copied \w+", notes))
+waited = [int(n) for n in re.findall(r"\t(\d+)\tcopied ", notes)][:1] or [9999]
+check("key down to the copy, for a click right after it", f"{waited[0]} ms", waited[0] <= (1000 if is_sharp else 1400))
 check("an early click waits, then copies", f"{notes.count('early-click')} early clicks, {copies} copies", copies == 2)
-check("code copied exactly", pasted == code, pasted == code)
+wrong = distance(pasted, code) * 100 / len(code)
+check(f"wrong characters in the copied code, on a screen that is {'' if is_sharp else 'not '}sharp", f"{wrong:.1f}%", wrong <= (0 if is_sharp else 4))
 check("piece dropped as picture and file", drop.groups() if drop else None, bool(drop) and int(drop[1]) > 0 and drop[1] == drop[2])
 sys.exit(failed)

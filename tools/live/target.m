@@ -46,12 +46,14 @@ static NSImage *page;
 int main(int count, char **words) {
   @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    page = [[NSImage alloc] initWithContentsOfFile:@(words[1])];
     [NSApplication sharedApplication];
-    printf("displays %lu\n", NSScreen.screens.count);
+    NSScreen *screen = NSScreen.screens[MIN(NSScreen.screens.count - 1, (NSUInteger)atoi(words[2]))];
+    page = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithFormat:@"%s-%.0f.png", words[1], screen.backingScaleFactor]];
+    printf("sharpness %.0f\n", screen.backingScaleFactor);
+    CGRect place = CGDisplayBounds([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue]);
+    printf("displays %lu\norigin %.0f %.0f\n", NSScreen.screens.count, place.origin.x, place.origin.y);
     NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
-    double top = NSScreen.screens[0].frame.size.height;
-    Board *window = [[Board alloc] initWithContentRect:NSMakeRect(180, top - 860, 1150, 800) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    Board *window = [[Board alloc] initWithContentRect:NSMakeRect(screen.frame.origin.x + 180, NSMaxY(screen.frame) - 860, 1150, 800) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     window.level = NSFloatingWindowLevel;
     window.contentView = [Counter new];
     [window.contentView registerForDraggedTypes:@[ NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeFileURL ]];

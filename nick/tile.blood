@@ -1,0 +1,55 @@
+namespace nick
+
+pub struct Tile {
+    pub area: Area
+    pub lines: Vec<Line>
+}
+
+priv const TOUCH: i64 = 3
+
+pub fn joined_tiles(tiles: [Tile]) -> Vec<Line> {
+    let whole = Area { x: 0, y: 0, w: 0, h: 0 }
+    for p in tiles { whole = whole.joined(p.area) }
+    let out: Vec<Line> = []
+    let cut: Vec<Vec<Word>> = []
+    for p in tiles {
+        for line in p.lines {
+            join(mut out, [w.clone() for w in line.words if !is_cut(w.area, p.area, whole)])
+            cut.push([w.clone() for w in line.words if is_cut(w.area, p.area, whole)])
+        }
+    }
+    for words in cut { join(mut out, words.clone()) }
+    out
+}
+
+priv fn is_cut(a: Area, tile: Area, whole: Area) -> bool {
+    (tile.x > whole.x && a.x <= tile.x + TOUCH)
+        || (tile.y > whole.y && a.y <= tile.y + TOUCH)
+        || (tile.right() < whole.right() && a.right() >= tile.right() - TOUCH)
+        || (tile.bottom() < whole.bottom() && a.bottom() >= tile.bottom() - TOUCH)
+}
+
+priv fn join(mut lines: Vec<Line>, move words: Vec<Word>) {
+    let known: Option<u64> = .None
+    let fresh: Vec<Word> = []
+    for w in words {
+        if holder(lines, w.area) is .Some(i) { if known.is_none() { known = .Some(i) } } else { fresh.push(w.clone()) }
+    }
+    if fresh.is_empty() { return }
+    let .Some(i) = known else {
+        lines.push(Line.from_words(move fresh))
+        return
+    }
+    for w in lines[i].words { fresh.push(w.clone()) }
+    fresh.sort_by { a, b => a.area.x.cmp(b.area.x) }
+    lines[i] = Line.from_words(move fresh)
+}
+
+priv fn holder(lines: [Line], a: Area) -> Option<u64> {
+    for i in 0..lines.len() { for w in lines[i].words { if same_row(w.area, a) && is_same_ink(w.area, a) { return .Some(i) } } }
+    .None
+}
+
+priv fn is_same_ink(known: Area, a: Area) -> bool {
+    Area { x: known.x - TOUCH, w: known.w + TOUCH * 2, ..known }.contains(a.middle()) || a.contains(known.middle())
+}

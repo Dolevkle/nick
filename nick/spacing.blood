@@ -26,7 +26,7 @@ priv fn blank_between(p: Picture, a: Area, b: Area) -> Option<Span> {
     let widest: i64 = 0
     for s in blanks { widest = std.num.max(widest, s.to - s.from) }
     let tall = std.num.max(a.h, b.h)
-    if widest * THINNEST < tall { return .None }
+    if blanks.is_empty() || widest * THINNEST < tall { return .None }
     let spaces = [s for s in blanks if s.to - s.from >= std.num.min(widest, tall / SPACE)]
     let out = spaces[0]
     for s in spaces { if s.to - s.from > out.to - out.from { out = s } }

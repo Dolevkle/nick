@@ -129,13 +129,15 @@ same and no time limit has to tell them apart. These things end a freeze:
 
 - Esc, or a second tap.
 - Typing a letter while Option is still down. The person wanted `é`, not Nick.
-- Switching to another app, sleep, or a change of displays.
+- Switching to another app, sleep, or a change of displays. macOS also reports a change when every screen is still in
+  the same place. Nick ignores that report.
 - Sixty seconds without any input. That also limits how long a frozen frame lives.
 - A capture that fails, or that macOS does not answer within 1.5 seconds.
 
 The overlay takes clicks from the moment the key goes down, before the picture is ready. It takes the
 keyboard after the first frozen frame, so nothing slows the freeze and typing cannot reach the app underneath.
-Until then a temporary hot key catches Esc. A letter typed in that first tenth of a second still reaches the app.
+A hot key catches Esc until the freeze ends. Nick used to drop it as soon as it had the keyboard, and an Esc already
+on its way was then lost, 2 times in 93. A letter typed in that first tenth of a second still reaches the app.
 Every session has a number, and a result carrying an old number is thrown away.
 
 Reading finishes in two steps, `Words` and then `Everything`. A click before its item is found is kept, and
@@ -264,6 +266,54 @@ appeared, so its time stops when the frame is drawn. The first two freezes after
 the other screen, because the first picture wakes a service in macOS. A practice picture at launch would hide that.
 Nick does not take one, because it would photograph the screen when nobody asked.
 
+**Big screens.** Apple's text reader misses small text in a big picture. So a picture is read in overlapping tiles of at
+most 2600 by 1640 pixels, all at once, and `nick/tile.blood` joins the lines again. A word cut by the edge of one tile
+is taken from the tile that holds it whole. The 215 audit pictures, placed on a screen of 3024 by 1964, score like this.
+
+| Held back pages | One picture | Tiles of 2600 by 1640 | Tiles of 2000 by 1300 |
+|---|---|---|---|
+| A row of prose | 94.0% | 94.7% | 94.0% |
+| A single row | 79.8% | 82.6% | 78.5% |
+| A sentence | 79.3% | 81.0% | 82.8% |
+| A paragraph | 71.2% | 72.1% | 74.0% |
+| A single thing | 61.0% | 67.1% | 59.1% |
+
+At 2560 by 1600 one tile is enough, and the scores are the same as before. Smaller tiles made those worse.
+
+The size does not matter much by itself. On 24 made-up screens and 54 tile sizes the reader now and then missed a
+block at nearly every size. What helps is that the overlap is read two or more times. Tiles of 2720 by 1964 overlap less, and
+let 3 of 9 private details through on one page.
+
+Every tile waits for the same chip. So the screen with the pointer is read first and the others after it. Their text is
+ready about 0.3 s later than when all screens were read at once in one piece.
+
+**Grabbing does not wait for every screen.** Once any screen is read, whatever is on that screen can be grabbed. A click on a
+screen that is not read yet waits for it. A grab is always built from the page of its own screen, so its private details are
+hidden first. Two workers read, so a slow screen does not hold up another. A new tap drops the work the last freeze left,
+and a reading that ends late never replaces a newer one. A click right after the freeze copied after 0.4 to 0.6 s on the
+Mac's own screen, and after 1.2 s on one that is not sharp.
+
+**Screens that are not sharp.** Text on them has half the pixels. Nick doubles the picture on the graphics chip before it
+reads, does all its work on text at that size, and halves the places it found. What you grab still comes from the
+original picture. When the pointer is on such a screen, doubling waits until every screen is frozen. Otherwise it slows
+the freeze of the other screens by about 20 ms and drops frames. The text there is ready after about 390 ms instead of 340.
+
+Thirty made-up pages that were not used while building this, with nine private details each:
+
+| Size | Before, pages with nothing blurred | Before, copied in the clear | Now, blurred |
+|---|---|---|---|
+| Laptop, sharp | 2 of 30 | 0 of 270 | 270 of 270 |
+| Monitor, not sharp | 21 of 30 | 8 of 270 | 270 of 270 |
+
+**Addresses read wrong.** In one tile Apple read `jo-ann@a-b.example.com` as `jo-annda-p.example.com`, and always the same
+way. Any line with a word that looks like a web address therefore gets a second look, all such lines in one picture. The
+second reading counts only when it finds an address. One saved page in seven has such a line, and there it takes about
+60 ms. An address whose first dot was read as a space is hidden too.
+
+**Hidden stays hidden.** The first reading blurs a private detail in the frozen picture. The second reading then sees only
+the blur, so it cannot find the detail again, and its wrong text used to replace the hidden one. A new reading of a screen
+now keeps every place that an earlier one hid.
+
 **Dragging out.** A drag works from the overlay, whether the overlay leaves or lets events through.
 
 | Offered as | Native window | Chrome |
@@ -335,9 +385,11 @@ models. Nick has to do this at launch and say so.
 
 ## How the build scores
 
-`tools/screens.sh` checks made-up screens with known answers and fails past a limit. `tools/live.sh` drives the
+`tools/screens.sh` checks made-up screens with known answers at five screen sizes and fails past a limit. Small windows
+alone hid the trouble with big screens. `tools/live.sh` drives the
 real app on the real screen and fails past a limit. It waits until the Mac is unlocked and idle, and stops
-if someone moves the pointer.
+if someone moves the pointer. `tools/live.sh 600 1 2` waits at most 600 seconds, puts the pointer on the second screen and
+adds two pretend screens. A pretend screen is made by macOS in software, so it says nothing about cables.
 
 `tools/audit/read.sh` and `tools/audit/run.sh` grab from 215 saved screens of 110 public sites and compare with
 the text in the page. A quarter of the sites was never tuned on. `tools/audit/shoot.mjs` takes the screens, and
@@ -377,6 +429,10 @@ The numbers before come from a quarter of the screens. Sentences missed their go
 - Two overlapping windows with the same background color are read as one. A visible change of color is what
   `wall` looks for, since a thin line also appears inside code editors.
 - Apple's mask can take a shelf along with the shoe that stands on it.
+- On a screen that is not sharp, a drag in the first 1.2 s after the freeze can come too early, because its text is not
+  ready. With four screens it takes about 1.5 s. `tools/live.sh` fails there.
+- A code window on top of dense text of the same kind, on a screen that is not sharp, can come out half wrong.
+- Apple's reader sometimes gives a Cyrillic letter that looks like a Latin one, mostly on screens that are not sharp.
 - A bracket that both readings get wrong stays wrong when no matching bracket shows its shape.
 - A cut-out from Apple's mask keeps a little background color between fine hairs.
 - macOS draws a drag at about 72 frames a second on a 120 Hz screen.
@@ -392,7 +448,8 @@ The numbers before come from a quarter of the screens. Sentences missed their go
 ## Not known yet
 
 - How well whole things work in Calendar, Messages, Numbers and Mail. They hold private content, so they were not opened.
-- Behavior on a display plugged in during a session.
+- How Nick does on a second screen that is wired to the Mac. The live test ran with a built-in screen, one on DisplayLink
+  and pretend ones.
 - Whether Slack, Figma and Messages take the drop. Slack and Figma are not installed on this Mac.
 - What Numbers, Excel and Google Sheets do with a pasted table. The formats are tested, the apps are not.
 - One stray click reached the test window in an early run. It has not happened again, and may have been a

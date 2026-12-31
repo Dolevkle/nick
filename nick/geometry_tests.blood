@@ -73,3 +73,19 @@ test "the screen under the pointer is named, and the first one when the pointer 
         display_under([left, right], on_left) == 0 && display_under([left, right], on_right) == 1 && display_under([left, right], nowhere) == 0
     }
 }
+
+test "a shrunk area covers the same pixels and gives back an area that was only grown" {
+    verify.property(seed: 16, trials: 1000) { mut t =>
+        let a = draw_area(mut t)
+        let by = t.pick(3).to_i64() + 1
+        let grown = Area { x: a.x * by, y: a.y * by, w: a.w * by, h: a.h * by }
+        let small = a.shrunk(by)
+        let covers = small.x * by <= a.x && small.y * by <= a.y && small.right() * by >= a.right() && small.bottom() * by >= a.bottom()
+        covers && grown.shrunk(by) == a && small.w * by < a.w + 2 * by && small.h * by < a.h + 2 * by
+    }
+}
+
+test "only a screen that is not sharp has its picture grown for reading" {
+    let growths = [Display { id: 1, origin: Point { x: 0.0, y: 0.0 }, width: 10, height: 10, scale: s }.growth() for s in [1.0f64, 2.0, 3.0]]
+    assert growths == [2i64, 1, 1]
+}

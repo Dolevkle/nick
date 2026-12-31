@@ -20,7 +20,7 @@ priv fn push_lines(mut out: str, kind: str, lines: [nick.Line]) {
     }
 }
 
-priv fn see_page(path: str) -> Reading needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+priv fn see_page(path: str) -> Reading needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena, std.tasks.Tasks } fails { std.Malformed } {
     assert nick.mac.Mac.open_still(std.ffi.CStr.from_str(path)?, 2.0)
     let desk = nick.mac.Desk.new("/tmp", .None)
     let post = nick.mac.Post.new()
@@ -44,7 +44,7 @@ priv fn see_page(path: str) -> Reading needs { nick.mac.Mac, std.sys.Fs, std.mem
     out
 }
 
-priv fn save(path: str) needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+priv fn save(path: str) needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let seen = see_page(path)?
     let out = ""
     push_lines(mut out, "first", seen.first)

@@ -29,6 +29,7 @@ priv enum Move {
     Arrive { turn: u8 }
     Fail { turn: u8 }
     Read { turn: u8, hit: bool }
+    ReadMore { turn: u8, hit: bool }
     Settle { turn: u8, hit: bool }
     Click { hit: bool }
     Pull
@@ -104,6 +105,10 @@ priv fn moved(r: Rules, before: Desk, a: Move) -> Option<Desk> {
             if d.stage != .Frozen || turn != d.turn { return .Some(rest) }
             .Some(Desk { stage: .Words, searched: d.searched | bit(turn), waiting: d.waiting && !hit, ..rest })
         }
+        .ReadMore { turn, hit } => {
+            if !has(d.seeking, turn) { return .None }
+            .Some(Desk { waiting: d.waiting && !(hit && d.stage == .Words && turn == d.turn), ..d })
+        }
         .Settle { turn, .. } => {
             if !has(d.seeking, turn) { return .None }
             let rest = Desk { seeking: d.seeking & ~bit(turn), ..d }
@@ -146,6 +151,7 @@ impl verify.Model<Desk, Move> for Rules {
             out.push(.Click { hit })
             for turn in 1..=TURNS {
                 out.push(.Read { turn, hit })
+                out.push(.ReadMore { turn, hit })
                 out.push(.Settle { turn, hit })
             }
         }
@@ -232,7 +238,7 @@ priv fn RealDesk.can(r: RealDesk, a: Move) -> bool {
         .Press => !(r.session.phase is .Idle && r.session.turn == TURNS.to_u64())
         .Arrive { turn } | .Fail { turn } => has(r.seen.asked, turn)
         .Read { turn, .. } => has(r.seen.reading, turn)
-        .Settle { turn, .. } => has(r.seen.seeking, turn)
+        .ReadMore { turn, .. } | .Settle { turn, .. } => has(r.seen.seeking, turn)
         .Pull => !r.seen.button
         .Drop | .DropUnseen => r.seen.button
         .Escape | .Click { .. } | .Interrupt | .Type | .Check | .Rest => true
@@ -267,6 +273,7 @@ impl verify.Sut<Desk, Move> for RealDesk {
                 if sut.session.phase is .Frozen { .. } && sut.session.turn == turn.to_u64() { sut.seen.searched = sut.seen.searched | bit(turn) }
                 sut.tell(.Searched { turn: turn.to_u64() }, hit)
             }
+            .ReadMore { turn, hit } => sut.tell(.Searched { turn: turn.to_u64() }, hit)
             .Settle { turn, hit } => {
                 sut.seen.seeking = sut.seen.seeking & ~bit(turn)
                 sut.tell(.Settled { turn: turn.to_u64() }, hit)

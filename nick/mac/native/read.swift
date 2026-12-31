@@ -7,23 +7,28 @@ typealias PageDone = @Sendable @convention(c) (UnsafeMutableRawPointer?, UnsafeP
 
 private struct Sheet {
   static let fields = 12
-  static let text: Int32 = 0, cell: Int32 = 1, turned: Int32 = 2
+  static let text: Int32 = 0, cell: Int32 = 1, turned: Int32 = 2, tile: Int32 = 3
   var marks: [Int32] = []
   var letters: [UInt8] = []
   let width: Double
   let height: Double
 
-  mutating func add(kind: Int32, group: Int, text: String, box: CGRect, row: Int = 0, column: Int = 0, rows: Int = 1, columns: Int = 1) {
+  mutating func add(kind: Int32, group: Int, text: String, box: CGRect, row: Int = 0, column: Int = 0, rows: Int = 1, columns: Int = 1, within part: CGRect? = nil) {
     let bytes = Array(text.utf8)
     guard !bytes.isEmpty || kind == Sheet.cell else { return }
-    let x = (box.minX * width).rounded(.down), y = ((1 - box.maxY) * height).rounded(.down)
-    let right = (box.maxX * width).rounded(.up), bottom = ((1 - box.minY) * height).rounded(.up)
+    let part = part ?? CGRect(x: 0, y: 0, width: width, height: height)
+    let x = (part.minX + box.minX * part.width).rounded(.down), y = (part.minY + (1 - box.maxY) * part.height).rounded(.down)
+    let right = (part.minX + box.maxX * part.width).rounded(.up), bottom = (part.minY + (1 - box.minY) * part.height).rounded(.up)
     marks += [kind, Int32(group), Int32(x), Int32(y), Int32(right - x), Int32(bottom - y)]
     marks += [Int32(row), Int32(column), Int32(rows), Int32(columns), Int32(letters.count), Int32(letters.count + bytes.count)]
     letters += bytes
   }
 
-  mutating func add(line: RecognizedTextObservation, group: Int) {
+  mutating func add(tile: CGRect) {
+    marks += [Sheet.tile, 0, Int32(tile.minX), Int32(tile.minY), Int32(tile.width), Int32(tile.height), 0, 0, 1, 1, Int32(letters.count), Int32(letters.count)]
+  }
+
+  mutating func add(line: RecognizedTextObservation, group: Int, within part: CGRect? = nil) {
     let text = line.transcript
     let candidate = line.topCandidates(1).first
     let kind = line.topLeft.x > line.bottomRight.x ? Sheet.turned : Sheet.text
@@ -32,7 +37,7 @@ private struct Sheet {
       guard let from = text[at...].firstIndex(where: { !$0.isWhitespace }) else { return }
       let to = text[from...].firstIndex(where: { $0.isWhitespace }) ?? text.endIndex
       let box = candidate?.boundingBox(for: from..<to)?.boundingBox.cgRect ?? line.boundingBox.cgRect
-      add(kind: kind, group: group, text: String(text[from..<to]), box: box)
+      add(kind: kind, group: group, text: String(text[from..<to]), box: box, within: part)
       at = to
     }
   }
@@ -71,17 +76,52 @@ private func isDoubtful(_ lines: [RecognizedTextObservation]) -> Bool {
   return doubts > 0 && doubts * 5 >= lines.count
 }
 
-private func readText(_ frame: Frame) async -> Sheet {
-  var sheet = Sheet(width: Double(frame.image.width), height: Double(frame.image.height))
+private let widestTile = 2600, tallestTile = 1640, leastShared = 300
+
+private func cuts(_ length: Int, most: Int) -> [Range<Int>] {
+  guard length > most else { return [0..<length] }
+  let count = (length - leastShared + most - leastShared - 1) / (most - leastShared)
+  return (0..<count).map { ($0 * (length - most) / (count - 1))..<($0 * (length - most) / (count - 1) + most) }
+}
+
+private struct Seen: Sendable {
+  let tile: CGRect
+  let lines: [RecognizedTextObservation]
+}
+
+private func readTile(_ image: CGImage, _ tile: CGRect) async -> Seen {
   var request = RecognizeTextRequest()
   request.recognitionLevel = .accurate
   request.usesLanguageCorrection = false
-  var lines = (try? await request.perform(on: frame.image)) ?? []
-  if isDoubtful(lines) {
-    request.automaticallyDetectsLanguage = true
-    lines = (try? await request.perform(on: frame.image)) ?? lines
+  let lines = (try? await request.perform(on: image)) ?? []
+  guard isDoubtful(lines) else { return Seen(tile: tile, lines: lines) }
+  request.automaticallyDetectsLanguage = true
+  let again = (try? await request.perform(on: image)) ?? lines
+  return Seen(tile: tile, lines: again)
+}
+
+private func readText(_ frame: Frame) async -> Sheet {
+  var sheet = Sheet(width: Double(frame.image.width), height: Double(frame.image.height))
+  let tiles = cuts(frame.image.height, most: tallestTile).flatMap { y in
+    cuts(frame.image.width, most: widestTile).map { x in CGRect(x: x.lowerBound, y: y.lowerBound, width: x.count, height: y.count) }
   }
-  for (group, line) in lines.enumerated() { sheet.add(line: line, group: group) }
+  let seen = await withTaskGroup(of: Seen?.self) { group in
+    for tile in tiles {
+      group.addTask {
+        guard let image = tiles.count == 1 ? frame.image : frame.image.cropping(to: tile) else { return nil }
+        return await readTile(image, tile)
+      }
+    }
+    return await group.reduce(into: [Seen]()) { if let seen = $1 { $0.append(seen) } }
+  }.sorted { ($0.tile.minY, $0.tile.minX) < ($1.tile.minY, $1.tile.minX) }
+  var group = 0
+  for each in seen {
+    if tiles.count > 1 { sheet.add(tile: each.tile) }
+    for line in each.lines {
+      sheet.add(line: line, group: group, within: each.tile)
+      group += 1
+    }
+  }
   return sheet
 }
 

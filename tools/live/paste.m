@@ -2,7 +2,8 @@
 
 int main(int count, char **words) {
   @autoreleasepool {
-    NSString *text = [[NSPasteboard pasteboardWithName:@(words[1])] stringForType:NSPasteboardTypeString];
-    fputs(text.UTF8String ?: "", stdout);
+    NSPasteboard *board = [NSPasteboard pasteboardWithName:@(words[1])];
+    if (count > 2) [board clearContents];
+    else fputs([board stringForType:NSPasteboardTypeString].UTF8String ?: "", stdout);
   }
 }

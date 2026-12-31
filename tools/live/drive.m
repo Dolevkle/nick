@@ -1,6 +1,6 @@
 #import <Cocoa/Cocoa.h>
 
-static const CGPoint ORIGIN = {180, 60}, CODE = {920, 480}, SHOE = {400, 285}, DROP = {780, 780};
+static CGPoint ORIGIN = {180, 60}, CODE = {920, 480}, SHOE = {400, 285}, DROP = {780, 780};
 static const int RIGHT_OPTION = 61, ESCAPE = 53, LETTER = 7;
 static CGPoint last;
 static bool held;
@@ -74,10 +74,39 @@ static void click(CGPoint at) {
   mouse(kCGEventLeftMouseUp, at);
 }
 
+static void expect_page_on_top(CGPoint at) {
+  NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+  for (NSDictionary *window in all) {
+    CGRect frame;
+    int layer = [window[(id)kCGWindowLayer] intValue];
+    if (layer < 0 || layer >= kCGDockWindowLevel || [window[(id)kCGWindowAlpha] doubleValue] < 0.1) continue;
+    if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &frame) || !CGRectContainsPoint(frame, at)) continue;
+    if ([window[(id)kCGWindowOwnerName] isEqual:@"target"]) return;
+    printf("stopped, a window on layer %d covers the test page\n", layer);
+    exit(8);
+  }
+  puts("stopped, the test page is not on the screen");
+  exit(8);
+}
+
+static CGPoint elsewhere(void) {
+  CGDirectDisplayID here = 0, all[16];
+  uint32_t found = 0;
+  CGGetDisplaysWithPoint(ORIGIN, 1, &here, &found);
+  CGGetActiveDisplayList(16, all, &found);
+  for (uint32_t i = 0; i < found; i++)
+    if (all[i] != here) return CGPointMake(CGRectGetMidX(CGDisplayBounds(all[i])), CGRectGetMidY(CGDisplayBounds(all[i])));
+  return last;
+}
+
 int main(int count, char **words) {
   if (count > 1 && !atoi(words[1])) {
     let_go();
     return CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & 0x40 ? 1 : 0;
+  }
+  if (count > 3) {
+    CGPoint *places[] = {&ORIGIN, &CODE, &SHOE, &DROP};
+    for (int i = 0; i < 4; i++) *places[i] = CGPointMake(places[i]->x + atof(words[2]), places[i]->y + atof(words[3]));
   }
   CGEventRef event = CGEventCreate(NULL);
   CGPoint home = CGEventGetLocation(event);
@@ -123,6 +152,7 @@ int main(int count, char **words) {
     kill(atoi(words[1]), SIGCONT);
     stay(500);
   }
+  expect_page_on_top(CODE);
   tap(RIGHT_OPTION);
   rest(60);
   click(CODE);
@@ -131,9 +161,11 @@ int main(int count, char **words) {
   stay(400);
   tap(ESCAPE);
   stay(300);
+  post(kCGEventMouseMoved, elsewhere());
+  rest(60);
   tap(RIGHT_OPTION);
   stay(250);
-  glide(SHOE, kCGEventMouseMoved, 20);
+  mouse(kCGEventMouseMoved, SHOE);
   stay(900);
   mouse(kCGEventLeftMouseDown, SHOE);
   rest(60);

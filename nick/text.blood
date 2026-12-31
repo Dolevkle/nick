@@ -50,6 +50,11 @@ pub fn Line.from_words(move words: Vec<Word>) -> Line {
     Line { words, area, room: ANYWHERE }
 }
 
+pub fn Line.shrunk(l: Line, by: i64) -> Line {
+    let room = Room { from: l.room.from / by, to: l.room.to / by, top: l.room.top / by, bottom: l.room.bottom / by }
+    Line { room, ..Line.from_words([Word { text: w.text.clone(), area: w.area.shrunk(by) } for w in l.words]) }
+}
+
 priv const ANYWHERE: Room = Room { from: std.i64.MIN, to: std.i64.MAX, top: std.i64.MIN, bottom: std.i64.MAX }
 
 priv fn has_room(s: Room, a: Area, slack: i64) -> bool {

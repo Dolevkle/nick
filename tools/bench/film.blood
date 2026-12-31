@@ -16,7 +16,7 @@ priv fn happening(kind: nick.mac.Kind, x: f64, y: f64) -> nick.mac.Happening {
     nick.mac.Happening { kind: kind.number(), x, y, turn: 1, ..nick.mac.Happening.blank() }
 }
 
-priv fn wait_until_read(mut desk: nick.mac.Desk, post: nick.mac.Post) needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+priv fn wait_until_read(mut desk: nick.mac.Desk, post: nick.mac.Post) needs { nick.mac.Mac, std.sys.Fs, std.mem.Arena, std.tasks.Tasks } fails { std.Malformed } {
     let e = nick.mac.Happening.blank()
     let pages: u64 = 0
     let has_objects = false
@@ -29,7 +29,7 @@ priv fn wait_until_read(mut desk: nick.mac.Desk, post: nick.mac.Post) needs { ni
     }
 }
 
-priv fn film(args: [str]) needs { nick.mac.Mac, std.sys.Stdio, std.sys.Fs, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+priv fn film(args: [str]) needs { nick.mac.Mac, std.sys.Stdio, std.sys.Fs, std.mem.Arena, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     assert nick.mac.Mac.open_still(std.ffi.CStr.from_str(args[0])?, std.num.parse_f64(args[1])?)
     let desk = nick.mac.Desk.new("/tmp", .None)
     let post = nick.mac.Post.new()

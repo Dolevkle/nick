@@ -2,6 +2,7 @@
 #import "tree.h"
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
+#import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -14,6 +15,7 @@ extern void nick_read_page(CGImageRef image, void *context, NickPageDone done);
 
 static const NSUInteger RIGHT_OPTION = 0x40;
 static const double PULL_POINTS = 4, HANG_SECONDS = 3, COOL_SECONDS = 20, SCROLL_POINTS = 24, LONGEST_CAPTURE_SECONDS = 1.5, KEYS_SECONDS = 0.25, APPROVAL_SECONDS = 2;
+static const int64_t SHARP_SCALE = 2;
 static const NSUInteger OTHER_KEYS = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagShift;
 static const unsigned short ESCAPE = 53, ARROW_DOWN = 125, ARROW_UP = 126, FIRST_MODIFIER = 54, LAST_MODIFIER = 63;
 
@@ -49,7 +51,7 @@ static NSString *const CHOICES[] = {@"reveal", @"whole-only", @"log"};
   CGDirectDisplayID display;
   NSPanel *panel;
   CAMetalLayer *layer;
-  CVPixelBufferRef pixels;
+  CVPixelBufferRef pixels, grown;
   id<MTLTexture> frame;
   NSData *marks, *letters;
   NSArray<Thing *> *things;
@@ -60,7 +62,8 @@ static NSString *const CHOICES[] = {@"reveal", @"whole-only", @"log"};
 @implementation Pane
 - (void)forget {
   if (pixels) CVPixelBufferRelease(pixels);
-  pixels = NULL;
+  if (grown) CVPixelBufferRelease(grown);
+  pixels = grown = NULL;
   frame = nil;
   marks = letters = nil;
   things = nil;
@@ -144,6 +147,12 @@ static _Atomic uint64_t wanted;
 
 static double now(void) { return CACurrentMediaTime(); }
 
+static NickDisplay place_of(NSScreen *screen) {
+  CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+  CGRect bounds = CGDisplayBounds(display);
+  return (NickDisplay){.id = display, .x = bounds.origin.x, .y = bounds.origin.y, .width = bounds.size.width, .height = bounds.size.height, .scale = screen.backingScaleFactor};
+}
+
 static CGPoint flipped(NSPoint at) { return CGPointMake(at.x, NSScreen.screens[0].frame.size.height - at.y); }
 
 static CGPoint pointer(void) { return flipped(NSEvent.mouseLocation); }
@@ -198,6 +207,21 @@ static CVPixelBufferRef copy_pixels(CVPixelBufferRef from) {
   return to;
 }
 
+static CVPixelBufferRef grown_pixels(CVPixelBufferRef from) {
+  static CIContext *painter;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ painter = [CIContext contextWithOptions:@{kCIContextWorkingColorSpace : NSNull.null, kCIContextCacheIntermediates : @NO}]; });
+  CVPixelBufferRef to = blank_pixels(CVPixelBufferGetWidth(from) * SHARP_SCALE, CVPixelBufferGetHeight(from) * SHARP_SCALE);
+  if (!to) return NULL;
+  CIImage *plain = [CIImage imageWithCVPixelBuffer:from options:@{kCIImageColorSpace : NSNull.null}];
+  CIImage *large = [plain.imageByClampingToExtent imageByApplyingFilter:@"CILanczosScaleTransform" withInputParameters:@{kCIInputScaleKey : @(SHARP_SCALE)}];
+  CIRenderDestination *paper = [[CIRenderDestination alloc] initWithPixelBuffer:to];
+  paper.colorSpace = nil;
+  if ([[painter startTaskToRender:large toDestination:paper error:nil] waitUntilCompletedAndReturnError:nil]) return to;
+  CVPixelBufferRelease(to);
+  return NULL;
+}
+
 static CGImageRef image_of(CVPixelBufferRef pixels) CF_RETURNS_RETAINED {
   CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
   CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -210,6 +234,16 @@ static CGImageRef image_of(CVPixelBufferRef pixels) CF_RETURNS_RETAINED {
 }
 
 static Pane *pane_at(uint32_t index) { return index < host->panes.count ? host->panes[index] : nil; }
+
+static CVPixelBufferRef pixels_at(uint32_t index) {
+  Pane *pane = pane_at(index);
+  return pane ? pane->pixels : NULL;
+}
+
+static CVPixelBufferRef grown_at(uint32_t index) {
+  Pane *pane = pane_at(index);
+  return pane ? pane->grown : NULL;
+}
 
 static void leave_now(NickEventKind kind) {
   host->left = now();
@@ -299,8 +333,7 @@ static void resize(uint32_t way) {
   Pane *pane = [Pane new];
   pane->screen = screen;
   pane->display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-  CGRect bounds = CGDisplayBounds(pane->display);
-  pane->place = (NickDisplay){.id = pane->display, .x = bounds.origin.x, .y = bounds.origin.y, .width = bounds.size.width, .height = bounds.size.height, .scale = screen.backingScaleFactor};
+  pane->place = place_of(screen);
   NSPanel *panel = [[KeyPanel alloc] initWithContentRect:screen.frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
   panel.level = NSScreenSaverWindowLevel;
   panel.opaque = NO;
@@ -315,7 +348,7 @@ static void resize(uint32_t way) {
   layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
   layer.opaque = NO;
   layer.contentsScale = screen.backingScaleFactor;
-  layer.drawableSize = CGSizeMake(bounds.size.width * screen.backingScaleFactor, bounds.size.height * screen.backingScaleFactor);
+  layer.drawableSize = CGSizeMake(pane->place.width * pane->place.scale, pane->place.height * pane->place.scale);
   layer.colorspace = screen.colorSpace.CGColorSpace;
   Glass *glass = [Glass new];
   glass.layer = layer;
@@ -575,7 +608,10 @@ static void warmed(void *context, const int32_t *marks, intptr_t marks_count, co
 
 - (void)appChanged:(NSNotification *)notification {
   NSRunningApplication *app = notification.userInfo[NSWorkspaceApplicationKey];
-  if (covering && app.processIdentifier != getpid()) [self interrupted];
+  if (covering && app.processIdentifier != getpid()) {
+    if (trace) fprintf(stderr, "another app came to the front at %.3f\n", now());
+    [self interrupted];
+  }
   [self wakeApp:app];
 }
 
@@ -587,9 +623,21 @@ static void warmed(void *context, const int32_t *marks, intptr_t marks_count, co
   say(NickInterrupted, turn, 0);
 }
 
+- (BOOL)hasSameScreens {
+  NSArray<NSScreen *> *screens = NSScreen.screens;
+  if (screens.count != panes.count) return NO;
+  for (NSUInteger i = 0; i < panes.count; i++) {
+    NickDisplay now = place_of(screens[i]), was = panes[i]->place;
+    if (now.id != was.id || now.x != was.x || now.y != was.y || now.width != was.width || now.height != was.height || now.scale != was.scale) return NO;
+  }
+  return YES;
+}
+
 - (void)displaysChanged {
+  BOOL is_same = [self hasSameScreens];
+  if (trace) fprintf(stderr, "macOS said the screens changed at %.3f, %s\n", now(), is_same ? "but they did not" : "and they did");
   stale = YES;
-  [self interrupted];
+  if (!is_same) [self interrupted];
   dispatch_async(dispatch_get_main_queue(), ^{
     if (!self->covering && !self->dragging) [self buildPanes];
   });
@@ -662,7 +710,6 @@ static void warmed(void *context, const int32_t *marks, intptr_t marks_count, co
   for (Pane *pane in panes)
     if (pane->panel.isKeyWindow) return;
   [panes.firstObject->panel makeKeyWindow];
-  if (panes.firstObject->panel.isKeyWindow) [self releaseEscape];
 }
 
 - (void)tick:(CADisplayLink *)sender {
@@ -855,6 +902,11 @@ static BOOL has_every_picture(void) {
   return YES;
 }
 
+static void read_first(uint64_t turn) {
+  Pane *first = pane_at(host->first);
+  if (first && first->pixels && (first->place.scale >= SHARP_SCALE || has_every_picture())) read_pane(turn, host->first);
+}
+
 static void give_up(uint64_t turn) {
   if (turn != host->turn || !host->covering || has_every_picture()) return;
   BOOL is_frozen = NO;
@@ -870,7 +922,11 @@ static void captured(uint64_t turn, uint32_t index, CVPixelBufferRef pixels) {
   pane->pixels = CVPixelBufferRetain(pixels);
   pane->frame = [host->stage textureOfPixels:pixels];
   if (is_first) say(NickCaptured, turn, 0);
-  else if (wanted == turn) read_pane(turn, index);
+  else if (wanted == turn) {
+    Pane *first = pane_at(host->first);
+    if (first && first->marks) read_pane(turn, index);
+    else if (first && first->place.scale < SHARP_SCALE && has_every_picture()) read_first(turn);
+  }
 }
 
 static void take(uint64_t turn, NSArray<NSNumber *> *order, NSArray<SCRunningApplication *> *own) {
@@ -908,7 +964,7 @@ static void nick_capture_now(uint64_t turn, uint32_t first) {
   host->turn = turn;
   host->trees = nil;
   host->frozen = host->pressed;
-  host->first = first;
+  host->first = first < host->panes.count ? first : 0;
   for (Pane *pane in host->panes) [pane forget];
   if (host->still) {
     CVPixelBufferRef copy = copy_pixels(host->still);
@@ -951,8 +1007,11 @@ static void page_read(void *context, const int32_t *marks, intptr_t marks_count,
   dispatch_async(dispatch_get_main_queue(), ^{
     Pane *pane = pane_at(reading.index);
     if (reading.turn != host->turn || !pane || !pane->pixels) return;
+    BOOL is_turn_of_others = reading.index == host->first && !pane->marks;
     pane->marks = kept;
     pane->letters = text;
+    for (uint32_t i = 0; is_turn_of_others && i < host->panes.count; i++)
+      if (i != host->first && host->panes[i]->pixels) read_pane(reading.turn, i);
     if (host->trace) fprintf(stderr, "%s%s read after %.0f ms\n", reading.index == host->first ? "" : "other ", is_last ? "tables" : "text", (now() - host->frozen) * 1000);
     say(NickPageRead, reading.turn, reading.index);
   });
@@ -960,18 +1019,27 @@ static void page_read(void *context, const int32_t *marks, intptr_t marks_count,
 
 static void read_pane(uint64_t turn, uint32_t index) {
   CVPixelBufferRef pixels = CVPixelBufferRetain(host->panes[index]->pixels);
+  double scale = host->panes[index]->place.scale;
   dispatch_async(host->work, ^{
-    CGImageRef image = image_of(pixels);
+    CVPixelBufferRef grown = scale < SHARP_SCALE ? grown_pixels(pixels) : NULL;
+    CGImageRef image = image_of(pixels), large = grown ? image_of(grown) : CGImageRetain(image);
+    if (grown) dispatch_async(dispatch_get_main_queue(), ^{
+        Pane *pane = pane_at(index);
+        if (turn == host->turn && pane && pane->pixels && !pane->grown) pane->grown = CVPixelBufferRetain(grown);
+        CVPixelBufferRelease(grown);
+      });
     CVPixelBufferRelease(pixels);
     Reading *reading = malloc(sizeof *reading);
     *reading = (Reading){turn, index};
-    nick_read_page(image, reading, page_read);
+    nick_read_page(large, reading, page_read);
+    CGImageRelease(large);
     NSArray<Thing *> *found = wanted == turn ? [host thingsIn:image] : nil;
     CGImageRelease(image);
     dispatch_async(dispatch_get_main_queue(), ^{
       Pane *pane = pane_at(index);
       if (turn != host->turn || !pane || !pane->pixels) return;
       pane->things = found;
+      if (host->trace) fprintf(stderr, "%sobjects read after %.0f ms\n", index == host->first ? "" : "other ", (now() - host->frozen) * 1000);
       say(NickObjectsFound, turn, index);
     });
   });
@@ -981,8 +1049,7 @@ static void nick_show_now(uint64_t turn) {
   wanted = turn;
   host->ticked = now();
   host->link.paused = NO;
-  for (uint32_t i = 0; i < host->panes.count; i++)
-    if (host->panes[i]->pixels) read_pane(turn, i);
+  read_first(turn);
 }
 
 void nick_show(uint64_t turn) {
@@ -999,7 +1066,10 @@ static void forget_frames(void) {
 }
 
 void nick_found(uint64_t turn, uint32_t display) {
-  on_main(^{ say(NickPageFound, turn, display); });
+  on_main(^{
+    if (host->trace) fprintf(stderr, "work %llu done after %.0f ms\n", turn, (now() - host->frozen) * 1000);
+    say(NickPageFound, turn, display);
+  });
 }
 
 static void nick_uncover_now(void) {
@@ -1109,17 +1179,16 @@ size_t nick_object(uint32_t display, size_t index, int32_t *area, size_t area_ro
   return answer;
 }
 
-static bool is_inside(Pane *pane, int64_t x, int64_t y, int64_t width, int64_t height, size_t room) {
-  return pane && pane->pixels && x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= (int64_t)CVPixelBufferGetWidth(pane->pixels) && y + height <= (int64_t)CVPixelBufferGetHeight(pane->pixels) && room >= (size_t)(width * height * 4);
+static bool is_inside(CVPixelBufferRef pixels, int64_t x, int64_t y, int64_t width, int64_t height, size_t room) {
+  return pixels && x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= (int64_t)CVPixelBufferGetWidth(pixels) && y + height <= (int64_t)CVPixelBufferGetHeight(pixels) && room >= (size_t)(width * height * 4);
 }
 
-static bool nick_read_pixels_now(uint32_t display, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba, size_t room) {
-  Pane *pane = pane_at(display);
-  if (!is_inside(pane, x, y, width, height, room)) return false;
-  CVPixelBufferLockBaseAddress(pane->pixels, kCVPixelBufferLock_ReadOnly);
-  size_t stride = CVPixelBufferGetBytesPerRow(pane->pixels);
+static bool copy_out(CVPixelBufferRef pixels, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba, size_t room) {
+  if (!is_inside(pixels, x, y, width, height, room)) return false;
+  CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+  size_t stride = CVPixelBufferGetBytesPerRow(pixels);
   for (int64_t row = 0; row < height; row++) {
-    const uint8_t *from = (uint8_t *)CVPixelBufferGetBaseAddress(pane->pixels) + (y + row) * stride + x * 4;
+    const uint8_t *from = (uint8_t *)CVPixelBufferGetBaseAddress(pixels) + (y + row) * stride + x * 4;
     for (int64_t i = 0; i < width; i++, from += 4, rgba += 4) {
       rgba[0] = from[2];
       rgba[1] = from[1];
@@ -1127,19 +1196,25 @@ static bool nick_read_pixels_now(uint32_t display, int64_t x, int64_t y, int64_t
       rgba[3] = 255;
     }
   }
-  CVPixelBufferUnlockBaseAddress(pane->pixels, kCVPixelBufferLock_ReadOnly);
+  CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
   return true;
 }
 
 bool nick_read_pixels(uint32_t display, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba, size_t room) {
   __block bool answer;
-  on_main(^{ answer = nick_read_pixels_now(display, x, y, width, height, rgba, room); });
+  on_main(^{ answer = copy_out(pixels_at(display), x, y, width, height, rgba, room); });
+  return answer;
+}
+
+bool nick_read_grown(uint32_t display, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba, size_t room) {
+  __block bool answer;
+  on_main(^{ answer = copy_out(grown_at(display), x, y, width, height, rgba, room); });
   return answer;
 }
 
 static bool nick_write_pixels_now(uint32_t display, int64_t x, int64_t y, int64_t width, int64_t height, const uint8_t *rgba, size_t room) {
   Pane *pane = pane_at(display);
-  if (!is_inside(pane, x, y, width, height, room)) return false;
+  if (!pane || !is_inside(pane->pixels, x, y, width, height, room)) return false;
   CVPixelBufferLockBaseAddress(pane->pixels, 0);
   size_t stride = CVPixelBufferGetBytesPerRow(pane->pixels);
   for (int64_t row = 0; row < height; row++) {
@@ -1221,7 +1296,7 @@ static void nick_draw_now(const NickScene *scene, const float *drops, size_t flo
         if (host->trace && is_first_glass) [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
           if (shown.presentedTime > 0) fprintf(stderr, "key to glass %.1f ms\n", (shown.presentedTime - from) * 1000);
         }];
-        if (host->trace && !is_first_glass) [buffer addCompletedHandler:^(id<MTLCommandBuffer> drawn) { fprintf(stderr, "key to other screen drawn %.1f ms\n", (now() - from) * 1000); }];
+        if (host->trace) [buffer addCompletedHandler:^(id<MTLCommandBuffer> drawn) { fprintf(stderr, "key to %s drawn %.1f ms\n", is_first_glass ? "pointer screen" : "other screen", (now() - from) * 1000); }];
       }
       [buffer presentDrawable:drawable];
     }

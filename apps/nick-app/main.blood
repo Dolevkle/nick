@@ -12,9 +12,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, s
         nick.mac.Mac.start()
         scope {
             let reading = fork { post.read_on() }
+            let reading_too = fork { post.read_on() }
             let obeying = fork { obey(folder, log, post)? }
             nick.mac.Mac.run()
             reading.cancel()
+            reading_too.cancel()
             obeying.join()?
         }
     }

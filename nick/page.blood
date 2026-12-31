@@ -46,6 +46,8 @@ pub fn Page.with_things(p: Page, things: Things) -> Page {
     Page { secrets, things: .Some(things.clone()), ..p.clone() }
 }
 
+pub fn Page.still_hiding(p: Page, earlier: Page) -> Page { Page { secrets: p.secrets.joined(earlier.secrets), ..p.clone() } }
+
 priv const LEAST_LIFTED: i64 = 6
 priv const SAME_PICK: i64 = 12
 

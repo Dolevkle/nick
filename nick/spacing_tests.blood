@@ -62,3 +62,14 @@ test "a word box never grows over an icon that stands closer to it than to the n
     marks.push(Area { x: 100, y: 20, w: 20, h: 20 })
     assert spans(inked(marks), [("wounds", 20, 69), ("close", 150, 57)]) == [(20i64, 89i64), (150, 207)]
 }
+
+test "a box of any size, even an empty one, is spaced without a crash" {
+    let p = inked(letters(20, 5))
+    verify.property(seed: 31, trials: 2000) { mut t =>
+        let words: Vec<Word> = []
+        for _ in 0..2 + t.pick(3) {
+            words.push(Word { text: "a", area: Area { x: t.pick(510).to_i64(), y: t.pick(36).to_i64(), w: t.pick(90).to_i64(), h: t.pick(24).to_i64() } })
+        }
+        p.spaced([Line.from_words(move words)]).len() == 1
+    }
+}

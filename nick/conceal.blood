@@ -12,13 +12,24 @@ pub fn Picture.blank(width: i64, height: i64) -> Picture requires width >= 0 && 
 
 pub fn Picture.bounds(p: Picture) -> Area { Area { x: 0, y: 0, w: p.width, h: p.height } }
 
-pub fn Picture.part(p: Picture, a: Area) -> Picture requires a.clipped(p.bounds()) == a {
-    let out = Picture.blank(a.w, a.h)
-    for y in 0..a.h {
-        let from = offset_of(p, a.x, a.y + y)
-        let to = offset_of(out, 0, y)
-        let wide = (a.w * 4).to_u64()
-        for i in 0..wide { out.rgba[to + i] = p.rgba[from + i] }
+pub fn Picture.part(p: Picture, a: Area) -> Picture requires a.clipped(p.bounds()) == a { p.stacked([a]) }
+
+pub fn Picture.stacked(p: Picture, areas: [Area]) -> Picture {
+    let wide: i64 = 0
+    let tall: i64 = 0
+    for a in areas {
+        wide = std.num.max(wide, a.w)
+        tall += a.h
+    }
+    let out = Picture.blank(wide, tall)
+    let top: i64 = 0
+    for a in areas {
+        for y in 0..a.h {
+            let from = offset_of(p, a.x, a.y + y)
+            let to = offset_of(out, 0, top + y)
+            for i in 0..(a.w * 4).to_u64() { out.rgba[to + i] = p.rgba[from + i] }
+        }
+        top += a.h
     }
     out
 }

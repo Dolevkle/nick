@@ -1,0 +1,74 @@
+namespace nick
+
+priv const SCREEN_WIDE: i64 = 5120
+priv const SCREEN_TALL: i64 = 2880
+
+
+priv fn draw_lines(mut t: std.Tape) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let y: i64 = t.pick(300).to_i64()
+    let name: u64 = 0
+    while y < SCREEN_TALL - 120 {
+        let h = t.pick(90).to_i64() + 10
+        let x: i64 = t.pick(900).to_i64()
+        let words: Vec<Word> = []
+        while x < SCREEN_WIDE - 320 {
+            let w = t.pick(280).to_i64() + 12
+            words.push(Word { text: "w$name", area: Area { x, y, w, h } })
+            name += 1
+            x += w + t.pick(60).to_i64() + 8
+        }
+        if !words.is_empty() { out.push(Line.from_words(move words)) }
+        y += h + t.pick(200).to_i64() + 12
+    }
+    out
+}
+
+priv fn seen_in(area: Area, lines: [Line], shift: i64) -> Tile {
+    let out: Vec<Line> = []
+    for line in lines {
+        let words: Vec<Word> = []
+        for w in line.words {
+            let part = w.area.clipped(area)
+            if part.is_empty() { continue }
+            if part == w.area { words.push(Word { text: w.text.clone(), area: Area { x: part.x + shift, ..part }.clipped(area) }) } else { words.push(Word { text: "half", area: part }) }
+        }
+        if !words.is_empty() { out.push(Line.from_words(move words)) }
+    }
+    Tile { area, lines: out }
+}
+
+priv fn tiles_of(lines: [Line], shift: i64) -> Vec<Tile> {
+    let out: Vec<Tile> = []
+    for y in [0i64, SCREEN_TALL - 1640] { for x in [0i64, 1260, 2520] { out.push(seen_in(Area { x, y, w: 2600, h: 1640 }, lines, if x == 1260 { shift } else { 0 })) } }
+    out
+}
+
+priv fn texts(lines: [Line]) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in lines {
+        let text = ""
+        for w in l.words { text = "$text ${w.text}" }
+        out.push(text)
+    }
+    out.sort()
+    out
+}
+
+test "a page read in tiles keeps every line whole, with each word once" {
+    verify.property(seed: 41, trials: 80) { mut t =>
+        let lines = draw_lines(mut t)
+        texts(joined_tiles(tiles_of(lines, t.pick(4).to_i64()))) == texts(lines)
+    }
+}
+
+test "a word that no tile holds whole is still there" {
+    let wide = Line.from_words([Word { text: "long", area: Area { x: 100, y: 1300, w: 4900, h: 40 } }])
+    assert !joined_tiles(tiles_of([wide], 0)).is_empty()
+}
+
+test "two columns in the same rows stay two lines" {
+    let left = Line.from_words([Word { text: "left", area: Area { x: 100, y: 1300, w: 90, h: 40 } }])
+    let right = Line.from_words([Word { text: "right", area: Area { x: 1900, y: 1300, w: 90, h: 40 } }])
+    assert texts(joined_tiles(tiles_of([left, right], 0))) == [" left", " right"]
+}

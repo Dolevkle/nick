@@ -60,7 +60,7 @@ pub fn Session.step(mut s: Session, event: Event, mut out: Vec<Command>) {
             } else { out.push(.Forget { turn }) }
         }
         .CaptureFailed { turn } => { if s.phase is .Capturing { .. } && turn == s.turn { s.leave(mut out) } }
-        .Searched { turn } => { if turn == s.turn && s.phase is .Frozen { search: .Nothing, asked } { s.learn(.Words, asked, mut out) } }
+        .Searched { turn } => { if turn == s.turn && s.phase is .Frozen { search, asked } && search != .Everything { s.learn(.Words, asked, mut out) } }
         .Settled { turn } => { if turn == s.turn && s.phase is .Frozen { search: .Words, asked } { s.learn(.Everything, asked, mut out) } }
         .Picked { found } => s.pick(found, mut out)
         .Pulled => {
