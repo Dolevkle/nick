@@ -4,7 +4,8 @@
 
 The blood around the pointer (`nick/fluid.blood`, `nick/mac/native/shade.metal`) is adapted from the fluid
 simulation on [blood-lang.org](https://blood-lang.org), in `site/app/ex_finale*.blood` of
-[anomalyco/blood](https://github.com/anomalyco/blood). It is used under this license.
+[anomalyco/blood](https://github.com/anomalyco/blood). The guide for coding agents in
+`.claude/skills/blood` is a copy from the same repository. Both are used under this license.
 
     MIT License
     
