@@ -3,7 +3,7 @@ namespace gate
 priv const STEPS: [(str, str); 3] = [
     ("check", "types, effects and ownership"),
     ("lint", "built-in lint rules and the naming lexicon"),
-    ("test", "unit, property and model tests"),
+    ("test", "property, model and contract tests"),
 ]
 
 priv const SHELL_STEPS: [(str, str); 2] = [

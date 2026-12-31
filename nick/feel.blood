@@ -1,6 +1,6 @@
 namespace nick
 
-@repr(C)
+@repr(C) @derive(abi.C)
 pub struct Scene {
     pub frame: f32
     pub veil: f32

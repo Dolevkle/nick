@@ -1,6 +1,6 @@
 #pragma once
-#include "nick.h"
+#include "edge.h"
 #import <AppKit/AppKit.h>
 
-NSArray<NSData *> *nick_read_trees(const NickDisplay *displays, size_t count, pid_t own);
+NSArray<NSData *> *nick_read_trees(const Place *displays, size_t count, pid_t own);
 void nick_wake_app(NSRunningApplication *app);

@@ -1,14 +1,54 @@
 namespace bench
 
-test "a log becomes the time to the first grab, the dead clicks and the length of each press" {
-    let log = "1000\t1\t0\tkey-down ripple narrow\n1120\t1\t120\tkey-up\n4000\t1\t3000\tempty-click\n9000\t1\t8000\tleft escape\n12000\t2\t0\tkey-down ripple narrow\n12080\t2\t80\tkey-up\n12400\t2\t400\tkey-up\n12500\t2\t500\tearly-click\n15300\t2\t3300\tcopied text whole\n15900\t2\t3900\tlifted object whole\n"
-    let t = Tally.from_log(log)?
-    assert t.freezes == 2 && t.grabs == 2 && t.dead_clicks == 1 && t.early_clicks == 1 && t.refused == 0
-    assert t.first_grab_ms == .Some(14300)
-    assert t.presses == [80, 120]
-    assert t.text().contains("14.3 s after the first press")
-}
+priv const DEAD: [str; 3] = ["empty-click", "early-pull", "empty-pull"]
+priv const REFUSED: [str; 2] = ["not-allowed", "no-picture"]
 
-test "a person who never grabbed anything is reported as never, not as zero" {
-    assert Tally.from_log("1000\t1\t0\tkey-down ripple narrow\n1100\t1\t100\tnot-allowed\n")?.text().contains("first grab       never")
+test "a log of any presses, grabs and clicks is counted the way it was written" {
+    verify.property(seed: 501, trials: 200) { mut t =>
+        let log: Vec<str> = []
+        let wanted = Tally {}
+        let wall = 1000 + t.pick(1000)
+        let first: Option<u64> = .None
+        for turn in 1..1 + t.pick(6) {
+            let pressed = wall
+            wanted.freezes += 1
+            if first.is_none() { first = .Some(pressed) }
+            log.push("$wall\t$turn\t0\tkey-down ripple narrow")
+            if t.bool() {
+                let held = 1 + t.pick(400)
+                wanted.presses.push(held)
+                log.push("${wall + held}\t$turn\t$held\tkey-up")
+                if t.bool() { log.push("${wall + held + 1}\t$turn\t${held + 1}\tkey-up") }
+            }
+            wall += 500
+            for _ in 0..t.pick(4) {
+                wall += t.pick(3000)
+                let what = match t.pick(4) {
+                    0 => {
+                        wanted.grabs += 1
+                        if wanted.first_grab_ms.is_none() { wanted.first_grab_ms = .Some(wall - (first ?? 0)) }
+                        if t.bool() { "copied text whole" } else { "lifted object whole" }
+                    }
+                    1 => {
+                        wanted.dead_clicks += 1
+                        DEAD[t.pick(DEAD.len())].clone()
+                    }
+                    2 => {
+                        wanted.early_clicks += 1
+                        "early-click"
+                    }
+                    _ => {
+                        wanted.refused += 1
+                        REFUSED[t.pick(REFUSED.len())].clone()
+                    }
+                }
+                log.push("$wall\t$turn\t${wall - pressed}\t$what")
+            }
+            wall += 1
+        }
+        wanted.presses.sort()
+        let t = Tally.from_log(std.text.join(log, "\n")) ?? Tally {}
+        let said = if wanted.first_grab_ms is .Some(ms) { "first grab       ${ms / 1000}.${ms % 1000 / 100} s after" } else { "first grab       never" }
+        t.freezes == wanted.freezes && t.grabs == wanted.grabs && t.first_grab_ms == wanted.first_grab_ms && t.dead_clicks == wanted.dead_clicks && t.early_clicks == wanted.early_clicks && t.refused == wanted.refused && t.presses == wanted.presses && t.text().contains(said)
+    }
 }

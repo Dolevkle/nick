@@ -41,27 +41,33 @@ test "words lined up in rows and columns become a table, with its gaps" {
 }
 
 test "prose, code and two columns of text are not tables" {
-    let prose = [put("the quick brown fox jumps over the lazy dog again and again", 60, 90 + i * 40) for i in 0..9i64]
-    assert grids_in(prose, []).is_empty()
-    let code = [put("sum += row.price", 60 + i % 3 * 50, 90 + i * 40) for i in 0..9i64]
-    assert grids_in(code, []).is_empty()
-    let menu: Vec<Line> = []
-    for i in 0..9i64 {
-        menu.push(put("Settings", 60, 90 + i * 40))
-        menu.push(put("Open", 300, 90 + i * 40))
+    verify.property(seed: 78, trials: 200) { mut t =>
+        let rows = 5 + t.pick(8).to_i64()
+        let pitch = 36 + t.pick(20).to_i64()
+        let by = draw_shift(mut t, 200, 200)
+        let prose = [put(draw_words(mut t, 8 + t.pick(5)), by.x, by.y + i * pitch) for i in 0..rows]
+        let code = [put("${draw_word(mut t)} += row.${draw_word(mut t)}", by.x + t.pick(3).to_i64() * 50, by.y + i * pitch) for i in 0..rows]
+        let menu: Vec<Line> = []
+        for i in 0..rows { for x in [0i64, 240] { menu.push(put(draw_word(mut t), by.x + x, by.y + i * pitch)) } }
+        shuffle(mut t, mut menu)
+        grids_in(prose, []).is_empty() && grids_in(code, []).is_empty() && grids_in(menu, []).is_empty()
     }
-    assert grids_in(menu, []).is_empty()
 }
 
-priv fn cells_of(rows: [[str]]) -> Vec<Cell> {
+priv fn cells_of(rows: [Vec<str>]) -> Vec<Cell> {
     let out: Vec<Cell> = []
     for r in 0..rows.len() { for c in 0..rows[r].len() { out.push(Cell { text: rows[r][c].clone(), row: r, column: c, area: Area { x: c.to_i64() * 200, y: r.to_i64() * 40, w: 200, h: 40 } }) } }
     out
 }
 
-test "prices are a table, while wrapped columns and a lone column of words are not" {
-    assert is_table(cells_of([["Boot", "12", "3"], ["Clog", "7", "9"], ["Sandal", "4", "1"]]), [])
-    assert !is_table(cells_of([["the first words of a", "another column that also"], ["column that runs on and", "runs on over several rows"], ["on until it ends here", "until it is over as well"]]), [])
-    assert !is_table(cells_of([["Boot", "·"], ["Clog", "›"], ["Sandal", "·"]]), [])
-    assert !is_table(cells_of([["Boot", "", "", ""], ["", "", "", "7"], ["", "Clog", "", ""]]), [])
+test "prices are a table, while wrapped columns, bullets and cells mostly empty are not" {
+    verify.property(seed: 79, trials: 300) { mut t =>
+        let rows = 3 + t.pick(5)
+        let prices: Vec<Vec<str>> = [[GOODS[t.pick(4)].clone(), "${t.pick(900)}", "${t.pick(9)}"] for _ in 0..rows]
+        let wrapped: Vec<Vec<str>> = [[draw_words(mut t, 5 + t.pick(3)), draw_words(mut t, 5 + t.pick(3))] for _ in 0..rows]
+        let bullets: Vec<Vec<str>> = [[GOODS[t.pick(4)].clone(), ["·", "›"][t.pick(2)].clone()] for _ in 0..rows]
+        let bare: Vec<Vec<str>> = [["", "", "", ""] for _ in 0..rows]
+        for r in 0..rows { bare[r][t.pick(4)] = draw_word(mut t) }
+        is_table(cells_of(prices), []) && !is_table(cells_of(wrapped), []) && !is_table(cells_of(bullets), []) && !is_table(cells_of(bare), [])
+    }
 }

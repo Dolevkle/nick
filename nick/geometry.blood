@@ -75,7 +75,7 @@ pub fn Area.bottom(a: Area) -> i64 { a.y + a.h }
 
 pub fn Area.middle(a: Area) -> Pixel { Pixel { x: a.x + a.w / 2, y: a.y + a.h / 2 } }
 
-pub fn Area.shrunk(a: Area, by: i64) -> Area {
+pub fn Area.shrunk(a: Area, by: i64) -> Area requires by >= 1 {
     let x = a.x.div_floor(by)
     let y = a.y.div_floor(by)
     Area { x, y, w: -(-a.right()).div_floor(by) - x, h: -(-a.bottom()).div_floor(by) - y }

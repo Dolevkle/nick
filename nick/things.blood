@@ -106,7 +106,7 @@ pub struct Shapes {
     pub strokes: Vec<Area>
 }
 
-pub fn shapes_in(p: Picture, step: i64) -> Shapes {
+pub fn shapes_in(p: Picture, step: i64) -> Shapes requires step >= 1 {
     let board = Board.of(p, step)
     let plates: Vec<Area> = []
     let is_ground: Vec<bool> = [false]
@@ -177,7 +177,7 @@ priv const TALL_GROUP: i64 = 320
 priv const LEAST_FACE: i64 = 24
 priv const WIDE_GROUP: i64 = 420
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Role {
     Group
     List
@@ -436,7 +436,7 @@ priv fn is_covered(m: Area, by: [Area]) -> bool {
     false
 }
 
-pub fn Things.read(p: Page, shapes: Shapes, passages: [Area], nodes: [Node], whole: Area, unit: i64) -> Things {
+pub fn Things.read(p: Page, shapes: Shapes, passages: [Area], nodes: [Node], whole: Area, unit: i64) -> Things requires unit >= 1 {
     let boxes: Vec<Box> = []
     let all = branches_of(nodes)
     let told: Vec<Area> = []

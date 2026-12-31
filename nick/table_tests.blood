@@ -77,17 +77,32 @@ test "cells land in their slots whatever order they arrive in" {
 }
 
 test "a merged cell keeps the columns after it in line" {
-    let table = Table.from_cells([
-        Cell { text: "Total", row: 0, column: 0, column_span: 2 }
-        Cell { text: "9", row: 0, column: 2 }
-        Cell { text: "a", row: 1, column: 0 }
-        Cell { text: "b", row: 1, column: 1 }
-        Cell { text: "c", row: 1, column: 2 }
-    ])
-    assert table.to_tsv() == "Total\t\t9\na\tb\tc\n"
+    verify.property(seed: 24, trials: 500) { mut t =>
+        let width = 2 + t.pick(5)
+        let from = t.pick(width - 1)
+        let span = 2 + t.pick(width - from - 1)
+        let cells: Vec<Cell> = [Cell { text: "$column", row: 1, column } for column in 0..width]
+        let want: Vec<str> = []
+        for column in 0..width {
+            let is_inside = column > from && column < from + span
+            want.push(if is_inside { "" } else { "h$column" })
+            if !is_inside { cells.push(Cell { text: "h$column", row: 0, column, column_span: if column == from { span } else { 1 } }) }
+        }
+        shuffle(mut t, mut cells)
+        Table.from_cells(cells) == Table.from_rows([want, ["$column" for column in 0..width]])
+    }
 }
 
 test "absurd recognition output cannot allocate a huge table" {
-    let table = Table.from_cells([Cell { text: "x", row: std.u64.MAX, column: 0 }, Cell { text: "y", row: 0, column: 0, row_span: std.u64.MAX }])
-    assert table.rows().len() == MAX_TABLE_SIDE
+    verify.property(seed: 25, trials: 100) { mut t =>
+        let far = [std.u64.MAX, std.u64.MAX - t.pick(9), MAX_TABLE_SIDE + t.pick(9), std.u64.MAX / (1 + t.pick(1000000))][t.pick(4)]
+        let far_cell = match t.pick(4) {
+            0 => Cell { text: "x", row: far, column: 0 }
+            1 => Cell { text: "x", row: 0, column: far }
+            2 => Cell { text: "x", row: 0, column: 0, row_span: far }
+            _ => Cell { text: "x", row: 0, column: 0, column_span: far }
+        }
+        let table = Table.from_cells([far_cell, Cell { text: "y", row: 1, column: 1 }])
+        table.rows().len() <= MAX_TABLE_SIDE && table.rows()[0].len() <= MAX_TABLE_SIDE && table.rows()[1][1] == "y"
+    }
 }

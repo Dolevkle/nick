@@ -86,6 +86,8 @@ test "a shrunk area covers the same pixels and gives back an area that was only 
 }
 
 test "only a screen that is not sharp has its picture grown for reading" {
-    let growths = [Display { id: 1, origin: Point { x: 0.0, y: 0.0 }, width: 10, height: 10, scale: s }.growth() for s in [1.0f64, 2.0, 3.0]]
-    assert growths == [2i64, 1, 1]
+    verify.property(seed: 17, trials: 200) { mut t =>
+        let d = draw_display(mut t)
+        d.growth() == (if d.scale < 2.0 { 2 } else { 1 })
+    }
 }

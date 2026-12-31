@@ -42,13 +42,18 @@ test "concealing leaves every pixel outside the area alone" {
 }
 
 test "a lifted sentence shows its own rows and nothing of the words beside them" {
-    let p = Picture.blank(100, 40)
-    for i in 0..p.rgba.len() { p.rgba[i] = 255 }
-    p.keep_rows([Area { x: 60, y: 2, w: 38, h: 14 }, Area { x: 2, y: 22, w: 30, h: 14 }], 2)
-    for y in 0..40i64 {
-        for x in 0..100i64 {
-            let is_shown = p.rgba[offset_of(p, x, y) + 3] == 255
-            assert is_shown == (if y < 19 { x >= 58 } else { x < 34 })
+    verify.property(seed: 63, trials: 60) { mut t =>
+        let p = Picture.blank(100, 40)
+        for i in 0..p.rgba.len() { p.rgba[i] = 255 }
+        let x = 40 + t.pick(40).to_i64()
+        let end = 20 + t.pick(60).to_i64()
+        p.keep_rows([Area { x, y: 2, w: 98 - x, h: 14 }, Area { x: 2, y: 22, w: end - 2, h: 14 }], 2)
+        for y in 0..40i64 {
+            for at in 0..100i64 {
+                let is_shown = p.rgba[offset_of(p, at, y) + 3] == 255
+                if is_shown != (if y < 19 { at >= x - 2 } else { at < end + 2 }) { return false }
+            }
         }
+        true
     }
 }

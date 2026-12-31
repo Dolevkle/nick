@@ -24,6 +24,7 @@ five switch built-in rules. There is no way to add a rule, so ours live in `tool
 | Only redaction can make something exportable | `priv` fields on `Secrets` and `Grab` |
 | The timing log cannot hold screen content | `Note` has no text field |
 | Arithmetic does not wrap silently | trap `integer_overflow` |
+| Blood and the native code agree on every call, event number and struct | clang and swiftc, through the written header `nick/mac/native/edge.h` |
 
 ## Held by `blood lint`
 
@@ -54,6 +55,7 @@ Each has a planted violation in `tools/gate/rules_tests.blood`.
 | No trailing `;` | `TrailingSemicolon` |
 | Write `pub` or `priv` on every item | `BareItem` |
 | Tests live in `*_tests.blood` | `InlineTest` |
+| No tests of one hand-picked example. A test states what holds for any input, and only model and contract tests are exempt | `ExampleTest` |
 | No `std.Unsafe` | `UnsafeService` |
 | No `_` arm beside enum variants, so a new variant breaks the build | `WildcardArm` |
 | No retired syntax | `RetiredForm` |

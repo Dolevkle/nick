@@ -1,53 +1,107 @@
 namespace nick
 
-priv const TEXT: Item = Item { id: 0, kind: .Text, area: Area { x: 0, y: 0, w: 10, h: 10 } }
+@derive(Copy)
+priv enum Told { Froze, Moved { on: Option<Item>, size: Size }, Rested { ms: f64 }, Searched, Said { hint: Hint } }
 
-test "from the first moment the screen says what to do and how to leave" {
-    let g = Guide.quiet()
-    assert g.hint() == .Quiet
-    g.freeze()
-    assert g.hint() == .Point
-    g.point(.Some(TEXT), .Paragraph, true)
-    for h in [Hint.Point, g.hint()] { assert h.line().contains("Esc to leave") }
-    assert g.hint().line().contains("Click to copy this text")
+priv fn draw_item(mut t: std.Tape) -> Item {
+    let kind = [ItemKind.Text, .Table, .Object, .Thing][t.pick(4)]
+    let part = if kind == .Table { [Slice.Whole, .Cell { index: t.pick(9).to_u32() }, .Row { row: t.pick(9).to_u32() }][t.pick(3)] } else { Slice.Whole }
+    Item { id: t.pick(9).to_u32(), kind, area: Area { x: 0, y: 0, w: 10, h: 10 }, part }
 }
 
-test "resting on an empty spot says so, but only once everything on the screen was looked for" {
-    let g = Guide.quiet()
-    g.freeze()
-    g.step(5000.0)
-    assert g.hint() == .Point
-    g.settle()
-    assert g.hint() == .Empty
-    g.point(.Some(TEXT), .Whole, false)
-    assert g.hint() != .Empty
-    g.point(.None, .Whole, false)
-    g.step(699.0)
-    assert g.hint() == .Point
+priv fn draw_told(mut t: std.Tape) -> Told {
+    match t.pick(6) {
+        0 => .Froze
+        1 => .Moved { on: .None, size: .Whole }
+        2 => .Moved { on: .Some(draw_item(mut t)), size: SIZES[t.pick(SIZES.len())] }
+        3 => .Rested { ms: t.pick(4000).to_f64() }
+        4 => .Searched
+        _ => .Said { hint: [Hint.Waiting, .Empty, .TooEarly, .Copied { hidden: t.pick(4) }][t.pick(4)] }
+    }
 }
 
-test "an early click says it is waiting, and a copy says how to paste until something else is pointed at" {
-    let g = Guide.quiet()
-    g.freeze()
-    g.tell(.Waiting)
-    assert g.hint() == .Waiting
-    g.tell(.Copied { hidden: 2 })
-    g.point(.None, .Whole, false)
-    assert g.hint() == .Copied { hidden: 2 }
-    g.step(60000.0)
-    assert g.hint() == .Copied { hidden: 2 }
-    assert g.hint().line().contains("⌘V") && g.hint().line().contains("2 private details")
-    g.point(.Some(TEXT), .Whole, false)
-    assert g.hint() == .Take { kind: .Text, size: .Whole, can_narrow: false }
+priv fn hear(mut g: Guide, told: Told, can_narrow: bool) {
+    match told {
+        .Froze => g.freeze()
+        .Moved { on, size } => g.point(on, size, can_narrow)
+        .Rested { ms } => g.step(ms)
+        .Searched => g.settle()
+        .Said { hint } => g.tell(hint)
+    }
 }
 
-test "a waiting click keeps saying so for as long as it waits" {
-    let g = Guide.quiet()
-    g.freeze()
-    g.tell(.Waiting)
-    g.step(60000.0)
-    g.point(.Some(TEXT), .Whole, true)
-    assert g.hint() == .Waiting
-    g.tell(.Empty)
-    assert g.hint().line().contains("Esc to leave")
+priv fn hinted(story: [Told]) -> Hint {
+    let aim = Hint.Quiet
+    let is_searched = false
+    let bare: f64 = 0.0
+    let said = Hint.Quiet
+    let left: f64 = 0.0
+    for told in story {
+        match told {
+            .Froze => {
+                aim = .Point
+                is_searched = false
+                bare = 0.0
+                said = .Quiet
+                left = 0.0
+            }
+            .Moved { on, size } => {
+                aim = if on is .Some(item) { .Take { kind: item.kind, size: if item.part is .Cell { .. } { .Word } else if item.part is .Row { .. } { .Line } else { size }, can_narrow: true } } else { .Point }
+                bare = 0.0
+                if left <= 0.0 && said != .Waiting { said = .Quiet }
+            }
+            .Rested { ms } => {
+                left -= ms
+                if aim == .Point { bare += ms }
+                if left <= 0.0 && said != .Waiting && !(said is .Copied { .. }) { said = .Quiet }
+            }
+            .Searched => { is_searched = true }
+            .Said { hint } => {
+                said = hint
+                left = 2500.0
+            }
+        }
+    }
+    if said != .Quiet { said } else if aim == .Point && is_searched && bare >= 700.0 { .Empty } else { aim }
+}
+
+test "a waiting click is told until it is answered, a copy until something else is pointed at, and an empty spot only after the search" {
+    verify.property(seed: 131, trials: 4000) { mut t =>
+        let story = [draw_told(mut t) for _ in 0..1 + t.pick(8)]
+        let g = Guide.quiet()
+        for told in story { hear(mut g, told, true) }
+        g.hint() == hinted(story)
+    }
+}
+
+test "while the screen is frozen every hint that waits for the person says how to leave" {
+    verify.property(seed: 132, trials: 500) { mut t =>
+        let g = Guide.quiet()
+        g.freeze()
+        for _ in 0..t.pick(6) { hear(mut g, draw_told(mut t), t.bool()) }
+        let line = g.hint().line()
+        match g.hint() {
+            .Point | .Empty | .Take { .. } => line.contains("Esc to leave")
+            .Copied { hidden } => line.contains("Esc") && line.contains("⌘V") && (hidden == 0 || line.contains("$hidden private detail"))
+            .Waiting | .TooEarly => line.contains("Still reading")
+            .Quiet | .Welcome | .NotAllowed | .NoPicture => false
+        }
+    }
+}
+
+test "the hint names what a click copies and scrolls only where there is more or less" {
+    verify.property(seed: 133, trials: 500) { mut t =>
+        let item = draw_item(mut t)
+        let size = SIZES[t.pick(SIZES.len())]
+        let can_narrow = t.bool()
+        let g = Guide.quiet()
+        g.point(.Some(item), size, can_narrow)
+        let line = g.hint().line()
+        let name = match item.part {
+            .Cell { .. } => "copy this cell"
+            .Row { .. } => "copy this row"
+            .Whole | .Words { .. } => if item.kind == .Object { "copy this picture" } else if item.kind == .Text && size == .Word { "copy this word" } else { "copy " }
+        }
+        line.contains(name) && line.contains("Scroll") == (can_narrow && item.kind != .Object)
+    }
 }

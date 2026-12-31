@@ -65,7 +65,7 @@ pub fn Outline.around(x: f32, y: f32, w: f32, h: f32, gap: f32) -> Outline {
     Outline.from_loop(corners)
 }
 
-pub fn Outline.around_rows(rows: [Spread], gap: f32) -> Outline {
+pub fn Outline.around_rows(rows: [Spread], gap: f32) -> Outline requires !rows.is_empty() {
     let last = rows.len() - 1
     if last == 0 { return Outline.around(rows[0].x, rows[0].y, rows[0].w, rows[0].h, gap) }
     let corners: Vec<Spot> = []
@@ -208,7 +208,7 @@ pub fn Outline.turned(o: Outline, about: Spot, scale: f32, angle: f32) -> Outlin
     Outline { spots, length: o.length * scale }
 }
 
-pub fn Shape.from_alpha(alpha: [u8], width: i64, height: i64, step: i64) -> Shape {
+pub fn Shape.from_alpha(alpha: [u8], width: i64, height: i64, step: i64) -> Shape requires step >= 1 && alpha.len() == (width * height).to_u64() {
     let small = Shape { width: (width + step - 1) / step, height: (height + step - 1) / step, alpha: [] }
     for y in 0..small.height { for x in 0..small.width { small.alpha.push(alpha[(y * step * width + x * step).to_u64()]) } }
     small

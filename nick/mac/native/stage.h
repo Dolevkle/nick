@@ -1,5 +1,5 @@
 #pragma once
-#import "nick.h"
+#import "edge.h"
 #import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
 #import <simd/simd.h>
@@ -16,8 +16,8 @@ typedef struct {
 - (void)setPieceWidth:(NSUInteger)width height:(NSUInteger)height rgba:(const uint8_t *)rgba;
 - (void)clearPiece;
 - (void)setOutlines:(const float *)spots count:(NSUInteger)count;
-- (void)poolDrops:(const float *)drops count:(NSUInteger)count scene:(NickScene)scene into:(id<MTLCommandBuffer>)buffer;
-- (void)drawScene:(NickScene)scene frame:(id<MTLTexture>)frame origin:(simd_float2)origin size:(simd_float2)size scale:(float)scale to:(id<MTLTexture>)target into:(id<MTLCommandBuffer>)buffer;
+- (void)poolDrops:(const float *)drops count:(NSUInteger)count scene:(Scene)scene into:(id<MTLCommandBuffer>)buffer;
+- (void)drawScene:(Scene)scene frame:(id<MTLTexture>)frame origin:(simd_float2)origin size:(simd_float2)size scale:(float)scale to:(id<MTLTexture>)target into:(id<MTLCommandBuffer>)buffer;
 - (void)blank:(id<MTLTexture>)target into:(id<MTLCommandBuffer>)buffer;
 - (id<MTLCommandBuffer>)commandBuffer;
 @end

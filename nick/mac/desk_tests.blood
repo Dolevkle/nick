@@ -4,355 +4,337 @@ priv const SHOWN: u32 = 1
 priv const FRAME: u32 = 2
 priv const DRAGGING: u32 = 4
 priv const WET: u32 = 8
+priv const FALL_TICKS: u64 = 30
+priv const WALK: u64 = 300
 
 priv fn event(kind: Kind, turn: u64) -> Happening { Happening { kind: kind.number(), turn, x: 60.0, y: 45.0, ms: 16.0, ..Happening.blank() } }
 
-priv fn open(name: str) -> Desk needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
-    let .Ok(png) = try image.png_encode(image.Image { w: 800, h: 600, pixels: Vec.filled<u8>(800 * 600 * 4, 255) }) else { return Desk.new(name, .None) }
-    let path = "${name}/still.png"
+@inline priv fn on_desk(seed: u64, play: |mut Desk, Post, mut std.Tape| -> Vec<str>) -> Vec<str> needs { Mac, std.mem.Arena, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let folder = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close(move folder)?
+    let .Ok(png) = try image.png_encode(image.Image { w: 800, h: 600, pixels: Vec.filled<u8>(800 * 600 * 4, 255) }) else { return ["no picture"] }
+    let path = "${folder.path()}/still.png"
     std.sys.Fs.write(path, png)?
-    assert Mac.open_still(std.ffi.CStr.from_str(path)?, 1.0)
-    Desk.new(name, .None)
+    if !Mac.open_still(std.ffi.CStr.from_str(path)?, 1.0) { return ["no screen"] }
+    let post = Post.new()
+    defer Post.close(move post)
+    let d = Desk.new(folder.path(), .None)
+    let t = std.tape.fresh(seed)
+    play(mut d, post, mut t)
 }
-
-priv fn page(turn: u64, text: str) -> nick.Page { page_on(0, turn, text) }
 
 priv fn page_on(display: u32, turn: u64, text: str) -> nick.Page {
     let line = nick.Line.from_words([nick.Word { text: text.clone(), area: nick.Area { x: 40, y: 36, w: 200, h: 18 } }])
     nick.Page.read(nick.FrameId { turn, display }, [line.clone()], [line.clone()], [])
 }
 
-priv fn freeze(mut d: Desk, post: Post, turn: u64) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
-    d.handle(event(.KeyDown, turn), post)?
-    d.handle(event(.Captured, turn), post)?
+priv fn bring(mut d: Desk, post: Post, found: Found) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    let turn = found.turn()
+    let _ = post.found.try_send(found.clone())
+    d.handle(event(.PageFound, turn), post)?
 }
 
-priv fn find(mut d: Desk, post: Post, turn: u64, text: str) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
-    let _ = post.found.try_send(.Page { page: page(turn, text), figures: [], pass: .Quick, knows_layout: false })
-    d.handle(event(.PageFound, turn), post)?
-    d.handle(event(.ObjectsFound, turn), post)?
+priv fn freeze(mut d: Desk, post: Post) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    d.handle(event(.KeyDown, d.session.turn), post)?
+    d.handle(event(.Captured, d.session.turn), post)?
 }
 
 priv fn wait(mut d: Desk, post: Post, ticks: u64) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
     for _ in 0..ticks { d.handle(event(.Ticked, d.session.turn), post)? }
 }
 
-test "a tap right after a drop, then Esc, leaves no picture on the screen" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            freeze(mut d, post, 1)?
-            find(mut d, post, 1, "hello")?
-            d.handle(event(.Pulled, 1), post)?
-            assert Mac.held() & DRAGGING != 0
-            d.handle(event(.DragEnded, 1), post)?
-            wait(mut d, post, 3)?
-            freeze(mut d, post, 2)?
-            assert Mac.held() == SHOWN | FRAME
-            d.handle(event(.Escaped, 2), post)?
-            assert Mac.held() == 0
+priv struct Told {
+    turn: u64 = 0
+    reads: u64 = 0
+    text: str = ""
+    is_hiding: bool = false
+    has_layout: bool = false
+    knows_layout: bool = false
+    quicks: u64 = 0
+    asked: u64 = 0
+}
+
+priv const TEXTS: [str; 4] = ["hello", "lantern oil", "jane.doe@example.com", "jane.doedexample.com"]
+
+priv const MOVES: [Kind; 21] = [
+    .KeyDown, .Captured, .Captured, .Captured, .CaptureFailed, .PageRead, .PageRead, .TreeRead, .TreeRead, .TreeRead, .ObjectsFound, .ObjectsFound,
+    .Clicked, .Pulled, .Pulled, .DragEnded, .Interrupted, .Checked, .Escaped, .Sized, .KeyUp,
+]
+
+priv fn draw_move(mut t: std.Tape, phase: nick.Phase, is_late: bool) -> Kind {
+    let is_capturing = phase is .Capturing { .. }
+    if t.pick(3) == 0 {
+        if phase == .Idle { return .KeyDown }
+        if is_capturing { return .Captured }
+    }
+    if phase is .Frozen { .. } && t.pick(4) == 0 { return .Pulled }
+    let kind = MOVES[t.pick(MOVES.len())]
+    if kind == .Captured && !is_late && !is_capturing { .Ticked } else { kind }
+}
+
+priv fn draw_found(mut t: std.Tape, told: Told, turn: u64) -> Found {
+    let page = page_on(0, turn, TEXTS[t.pick(TEXTS.len())])
+    if told.reads > 0 && t.bool() { return .Grouped { page, reads: t.pick(told.reads + 1) } }
+    .Page { page, figures: [], pass: if t.bool() { .Quick } else { .Close }, knows_layout: t.pick(4) == 0 }
+}
+
+priv fn Told.hear(mut told: Told, found: Found) {
+    let (page, is_newest) = match found {
+        .Page { page, pass, .. } => (page.clone(), pass == .Close || told.reads == 0)
+        .Grouped { page, reads } => (page.clone(), reads == told.reads)
+        .Made(_) => return
+    }
+    told.is_hiding = told.is_hiding || !page.secrets().areas().is_empty()
+    if !is_newest { return }
+    if page.block(0) is .Some(block) { told.text = block.layout().text }
+    if found is .Page { knows_layout, .. } {
+        told.reads += 1
+        told.knows_layout = knows_layout
+    } else { told.knows_layout = true }
+}
+
+priv struct Walk {
+    told: Told = Told {}
+    fallen: u64 = FALL_TICKS
+    broken: Vec<str> = []
+    frozen: u64 = 0
+    dragged: u64 = 0
+    readied: u64 = 0
+    late: u64 = 0
+    is_away: bool = false
+}
+
+priv fn Walk.expect(mut w: Walk, holds: bool, promise: str) { if !holds && !w.broken.contains(promise) { w.broken.push(promise.clone()) } }
+
+priv fn Walk.event(w: Walk, kind: Kind, turn: u64) -> Happening {
+    let e = event(kind, turn)
+    if w.is_away { Happening { x: 500.0, y: 400.0, ..e } } else { e }
+}
+
+priv fn Walk.check(mut w: Walk, d: Desk) needs { Mac } {
+    let held = Mac.held()
+    match d.session.phase {
+        .Capturing { .. } => w.expect(held & SHOWN != 0 && held & DRAGGING == 0, "waiting for the picture, Nick covers the screen")
+        .Frozen { .. } => {
+            w.frozen += 1
+            w.expect(held & (SHOWN | FRAME | DRAGGING) == SHOWN | FRAME, "a frozen screen is covered by its picture")
         }
+        .Dragging => {
+            w.dragged += 1
+            w.expect(held & DRAGGING != 0, "a piece stays while it is dragged")
+        }
+        .Idle => if w.fallen >= FALL_TICKS { w.expect(held == 0, "nothing is left once Nick is gone") }
+    }
+    let shown: Option<nick.Block> = if d.page(0) is .Some(page) { page.block(0) } else { .None }
+    let text = if shown is .Some(block) { block.layout().text } else { "" }
+    let is_hiding = if d.page(0) is .Some(page) { !page.secrets().areas().is_empty() } else { false }
+    let is_covering = d.session.is_covering()
+    w.expect(text == if is_covering { w.told.text } else { "" }, "the page is the newest reading of this turn, and none is kept after it")
+    w.expect(is_hiding == (is_covering && w.told.is_hiding), "a private detail found once stays hidden")
+    w.expect(!is_covering || d.shelf.knows_layout(0) == w.told.knows_layout, "Nick knows whether the newest reading has the apps' layout")
+    if d.ready is .Some(made) {
+        w.readied += 1
+        w.expect(is_covering && made.edition == d.shelf.edition() && d.aim() == .Some(made.aim), "a grab made ready is of what Nick shows now")
     }
 }
 
-test "a screen that is still being read holds up a drag from itself, not from another screen" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            for is_here in [false, true] {
-                let turn: u64 = if is_here { 2 } else { 1 }
-                freeze(mut d, post, turn)?
-                d.places = [d.places[0], Place { x: d.places[0].x + 2000.0, ..d.places[0] }]
-                d.shelf.clear(2)
-                let shoe = nick.Area { x: 40, y: 36, w: 60, h: 40 }
-                d.things = [Thing.from_mask(1, 0, d.places[0], shoe, Vec.filled<u8>(shoe.size().to_u64(), 255))]
-                let _ = post.found.try_send(.Page { page: page_on(if is_here { 0 } else { 1 }, turn, "hello"), figures: [], pass: .Quick, knows_layout: false })
-                d.handle(event(.PageFound, turn), post)?
-                d.handle(event(.Pulled, turn), post)?
-                assert (Mac.held() & DRAGGING != 0) == is_here
-                assert d.session.is_covering() != is_here
-                d.handle(event(.Escaped, turn), post)?
+priv fn Walk.take_jobs(mut w: Walk, mut d: Desk, post: Post) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    while post.jobs.try_recv() is .Ok(job) {
+        let turn = match job {
+            .Read { frame, pass, .. } => {
+                if pass == .Quick { w.told.quicks += 1 }
+                frame.turn
+            }
+            .Group { page, reads, .. } => {
+                w.told.asked = std.num.max(w.told.asked, reads)
+                page.frame().turn
+            }
+            .Make(order) => {
+                if make(order) is .Some(made) { bring(mut d, post, .Made(made))? }
+                order.page.frame().turn
             }
         }
+        w.expect(turn == d.session.turn, "a new freeze never waits for work the last one left")
     }
+    w.expect(w.told.quicks <= 1, "a page gets one quick reading")
+    let is_owed = d.session.is_covering() && w.told.has_layout && !w.told.knows_layout && w.told.reads > 0
+    w.expect(!is_owed || w.told.asked == w.told.reads, "what the apps answered reaches the newest reading")
 }
 
-test "text that is found after Esc is thrown away" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            freeze(mut d, post, 1)?
-            d.handle(event(.Escaped, 1), post)?
-            find(mut d, post, 1, "hello")?
-            assert d.page(0).is_none()
+priv fn Walk.step(mut w: Walk, mut d: Desk, post: Post, mut t: std.Tape) needs { Mac, std.sys.Fs, std.mem.Arena } fails { std.Malformed } {
+    let is_late = d.session.turn > 1 && t.pick(5) == 0
+    let turn = if is_late { d.session.turn - 1 } else { d.session.turn }
+    let was = d.session
+    match t.pick(8) {
+        0 | 1 => {
+            let found = draw_found(mut t, w.told, turn)
+            if was.is_covering() && !is_late { w.told.hear(found) }
+            if is_late { w.late += 1 }
+            bring(mut d, post, found)?
+        }
+        2 => w.take_jobs(mut d, post)?
+        3 | 4 => {
+            w.is_away = t.pick(4) == 0
+            let ticks = 1 + t.pick(8)
+            for _ in 0..ticks { d.handle(w.event(.Ticked, d.session.turn), post)? }
+            w.fallen += ticks
+        }
+        _ => {
+            let kind = draw_move(mut t, was.phase, is_late)
+            let e = w.event(kind, turn)
+            e.button = 1 + t.pick(2).to_u32()
+            if kind == .Checked { e.button = t.pick(2).to_u32() }
+            d.handle(e, post)?
+            if kind == .TreeRead && was.is_covering() && !is_late { w.told.has_layout = true }
         }
     }
-}
-
-test "a grab made ready before a private detail was found is thrown away" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            freeze(mut d, post, 1)?
-            find(mut d, post, 1, "jane.doe#example.com")?
-            wait(mut d, post, 6)?
-            let _ = post.found.try_send(.Page { page: page(1, "jane.doe@example.com"), figures: [], pass: .Close, knows_layout: false })
-            post.read_waiting()
-            d.handle(event(.PageFound, 1), post)?
-            assert d.ready.is_none()
-            d.handle(event(.PageFound, 1), post)?
-            assert d.aim().is_some() && d.ready.is_none()
-        }
+    if was.phase == .Dragging && d.session.phase == .Idle { w.fallen = 0 }
+    if d.session.turn != w.told.turn {
+        w.told = Told { turn: d.session.turn }
+        w.fallen = FALL_TICKS
     }
+    w.check(d)
 }
 
-test "a private detail found once stays hidden when a later reading gets it wrong" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            for is_grouped in [false, true] {
-                let turn: u64 = if is_grouped { 2 } else { 1 }
-                freeze(mut d, post, turn)?
-                find(mut d, post, turn, "jane.doe@example.com")?
-                let later = page(turn, "jane.doedexample.com")
-                let _ = post.found.try_send(if is_grouped { .Grouped { page: later, reads: 1 } } else { .Page { page: later, figures: [], pass: .Close, knows_layout: false } })
-                d.handle(event(.PageFound, turn), post)?
-                let .Some(held) = d.page(0) else { return assert false }
-                assert held.secrets().areas().len() > 0
-                d.handle(event(.Escaped, turn), post)?
-            }
-        }
-    }
+test "whatever happens in whatever order, the Mac shows what the session says, and nothing old or private gets back" (seed: u64) {
+    provide { std.sys.Host, std.mem.Arena } { provide { Mac } {
+        let broken = on_desk(seed, { d, post, t =>
+            let w = Walk {}
+            for _ in 0..WALK { w.step(mut d, post, mut t)? }
+            d.handle(event(.Escaped, d.session.turn), post)?
+            d.handle(event(.DragEnded, d.session.turn), post)?
+            wait(mut d, post, FALL_TICKS)?
+            w.expect(Mac.held() == 0, "every session ends with nothing on the screen")
+            w.expect(w.frozen > 9 && w.dragged > 0 && w.late > 0, "the walk froze ${w.frozen}, dragged ${w.dragged}, readied ${w.readied}, was late ${w.late}")
+            w.broken.clone()
+        })?
+        assert std.text.join(broken, "\n") == ""
+    } }
 }
 
-test "a reading that ends late never replaces a newer one" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            freeze(mut d, post, 1)?
-            for found in [Found.Page { page: page(1, "newer"), figures: [], pass: .Close, knows_layout: false }, Found.Page { page: page(1, "older"), figures: [], pass: .Quick, knows_layout: false }, Found.Grouped { page: page(1, "older"), reads: 0 }] {
-                let _ = post.found.try_send(found.clone())
-                d.handle(event(.PageFound, 1), post)?
-                let .Some(held) = d.page(0) else { return assert false }
-                let .Some(block) = held.block(0) else { return assert false }
-                assert block.layout().text == "newer"
-            }
-        }
-    }
+priv fn word_at(text: str, x: i64, y: i64) -> nick.Line { nick.Line.from_words([nick.Word { text: text.clone(), area: nick.Area { x, y, w: 200, h: 18 } }]) }
+
+priv fn page_with(lines: [nick.Line]) -> Found {
+    .Page { page: nick.Page.read(nick.FrameId { turn: 1, display: 0 }, lines, lines, []), figures: [], pass: .Quick, knows_layout: false }
 }
 
-test "a private detail that only a late reading finds is hidden too" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            freeze(mut d, post, 1)?
-            for found in [Found.Page { page: page(1, "jane.doedexample.com"), figures: [], pass: .Close, knows_layout: false }, Found.Page { page: page(1, "jane.doe@example.com"), figures: [], pass: .Quick, knows_layout: false }] {
-                let _ = post.found.try_send(found.clone())
-                d.handle(event(.PageFound, 1), post)?
-            }
-            let .Some(held) = d.page(0) else { return assert false }
-            assert held.secrets().areas().len() > 0
-        }
-    }
-}
-
-test "what the apps answered while a page was being read still reaches that page" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            freeze(mut d, post, 1)?
-            find(mut d, post, 1, "quick")?
-            d.handle(event(.TreeRead, 1), post)?
-            let _ = post.found.try_send(.Page { page: page(1, "close"), figures: [], pass: .Close, knows_layout: false })
-            d.handle(event(.PageFound, 1), post)?
-            let asked: Vec<u64> = []
-            while post.jobs.try_recv() is .Ok(job) { if job is .Group { reads, .. } { asked.push(reads) } }
-            assert asked == [1, 2]
-        }
-    }
-}
-
-test "one picture going stale does not delete the picture of the next drag" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            d.sent = [Sent { turn: 1, path: "${folder.path()}/1.png" }, Sent { turn: 2, path: "${folder.path()}/2.png" }]
-            for s in d.sent { std.sys.Fs.write(s.path, [1])? }
-            d.handle(event(.Cooled, 1), post)?
-            assert std.sys.Fs.read("${folder.path()}/2.png")? == [1]
-            assert (try std.sys.Fs.read("${folder.path()}/1.png")) is .Err(_)
-            assert d.sent.len() == 1 && d.sent[0].turn == 2
-        }
-    }
-}
-
-test "a new freeze does not wait for the reading that the last one left" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            freeze(mut d, post, 1)?
-            d.handle(event(.PageRead, 1), post)?
-            d.handle(event(.Escaped, 1), post)?
-            freeze(mut d, post, 2)?
-            d.handle(event(.PageRead, 2), post)?
-            let turns: Vec<u64> = []
-            while post.jobs.try_recv() is .Ok(job) { if job is .Read { frame, .. } { turns.push(frame.turn) } }
-            assert turns == [2]
-        }
-    }
-}
-
-test "only the first report of a page starts the close look" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            freeze(mut d, post, 1)?
-            d.handle(event(.PageRead, 1), post)?
-            d.handle(event(.PageRead, 1), post)?
-            let firsts: u64 = 0
-            while post.jobs.try_recv() is .Ok(job) { if job is .Read { pass: .Quick, .. } { firsts += 1 } }
-            assert firsts == 1
-        }
-    }
-}
-
-priv fn prose() -> nick.Page {
-    let lines: Vec<nick.Line> = []
-    for row in 0..2i64 {
-        let words = [nick.Word { text: "blood", area: nick.Area { x: 40 + i * 80, y: 36 + row * 26, w: 74, h: 18 } } for i in 0..6i64]
-        lines.push(nick.Line.from_words(move words))
-    }
-    nick.Page.read(nick.FrameId { turn: 1, display: 0 }, lines, lines, [])
-}
-
-test "each step to a smaller size changes the ring, and going back ends where it began" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            freeze(mut d, post, 1)?
-            let _ = post.found.try_send(.Page { page: prose(), figures: [], pass: .Quick, knows_layout: false })
-            d.handle(event(.PageFound, 1), post)?
+test "blood stays with the item under the pointer when reading ends, and leaves with Nick" (seed: u64) {
+    provide { std.sys.Host, std.mem.Arena } { provide { Mac } {
+        let broken = on_desk(seed, { d, post, t =>
+            let w = Walk {}
+            freeze(mut d, post)?
+            bring(mut d, post, page_with([word_at("here", 40, 36), word_at("there", 420 + t.pick(150).to_i64(), 400 + t.pick(170).to_i64())]))?
             d.handle(event(.ObjectsFound, 1), post)?
-            wait(mut d, post, 1)?
-            let began = d.aim()
-            let seen: Vec<Option<Aim>> = [began]
-            for button in [1u32, 1, 1, 2, 2] {
-                let turned = event(.Sized, 1)
-                turned.button = button
-                d.handle(turned, post)?
-                seen.push(d.aim())
-            }
-            assert began.is_some() && seen[1] != seen[0] && seen[2] != seen[1]
-            assert seen[3] == seen[2]
-            assert seen[4] == seen[1] && seen[5] == began
-        }
-    }
-}
-
-test "a role number nobody knows is skipped, and the rest of the tree is kept" {
-    let nodes = nodes_from([99, 1, 0, 0, 10, 10, -1, 1, 0, 0, 10, 10, 8, 2, 5, 6, 70, 20, 7, 3])
-    assert nodes.len() == 1
-    assert nodes[0].role == .Secret && nodes[0].depth == 2 && nodes[0].area == nick.Area { x: 5, y: 6, w: 70, h: 20 }
-}
-
-test "when reading ends, blood stays with the item under the pointer" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            freeze(mut d, post, 1)?
-            let near = nick.Line.from_words([nick.Word { text: "here", area: nick.Area { x: 40, y: 36, w: 200, h: 18 } }])
-            let far = nick.Line.from_words([nick.Word { text: "there", area: nick.Area { x: 500, y: 500, w: 200, h: 18 } }])
-            let _ = post.found.try_send(.Page { page: nick.Page.read(nick.FrameId { turn: 1, display: 0 }, [near.clone(), far.clone()], [near, far], []), figures: [], pass: .Quick, knows_layout: false })
-            d.handle(event(.PageFound, 1), post)?
-            d.handle(event(.ObjectsFound, 1), post)?
-            assert d.items(0).len() == 2
+            w.expect(d.items(0).len() == 2, "both words are items")
             let drops: Vec<f32> = []
             for _ in 0..60u64 {
                 wait(mut d, post, 1)?
                 d.feel.pack_drops(mut drops)
-                for i in 0..drops.len() / 3 { assert drops[i * 3] < 300.0 && drops[i * 3 + 1] < 130.0 }
+                for i in 0..drops.len() / 3 { w.expect(drops[i * 3] < 300.0 && drops[i * 3 + 1] < 130.0, "no drop strays to the other word") }
             }
-        }
-    }
+            w.expect(Mac.held() & WET != 0, "blood is drawn")
+            d.handle(event([Kind.Escaped, .KeyDown, .Interrupted][t.pick(3)], 1), post)?
+            wait(mut d, post, 1)?
+            w.expect(Mac.held() == 0, "a frame that was still waiting draws no blood")
+            w.broken.clone()
+        })?
+        assert std.text.join(broken, "\n") == ""
+    } }
 }
 
-test "a frame that was still waiting when Nick leaves draws no blood" {
-    provide { std.sys.Host } {
-        let folder = std.r#test.TempDir.new()?
-        defer std.r#test.TempDir.close(move folder)?
-        provide { Mac, std.mem.Arena, std.tasks.PoolTasks } {
-            let d = open(folder.path())?
-            let post = Post.new()
-            defer Post.close(move post)
-            for leave in [Kind.Escaped, .KeyDown, .Interrupted] {
-                let turn = d.session.turn + 1
-                freeze(mut d, post, turn)?
-                find(mut d, post, turn, "hello")?
-                wait(mut d, post, 3)?
-                assert Mac.held() & WET != 0
-                d.handle(event(leave, turn), post)?
-                wait(mut d, post, 1)?
-                assert Mac.held() == 0
+test "a screen that is still being read holds up a drag from itself, not from another screen" (seed: u64) {
+    provide { std.sys.Host, std.mem.Arena } { provide { Mac } {
+        let broken = on_desk(seed, { d, post, t =>
+            let w = Walk {}
+            for _ in 0..6u64 {
+                freeze(mut d, post)?
+                let turn = d.session.turn
+                let read = t.pick(2).to_u32()
+                d.places = [d.places[0], Place { x: d.places[0].x + 2000.0, ..d.places[0] }]
+                d.shelf.clear(2)
+                let shoe = nick.Area { x: 20 + t.pick(30).to_i64(), y: 20 + t.pick(20).to_i64(), w: 60, h: 40 }
+                d.things = [Thing.from_mask(1, 0, d.places[0], shoe, Vec.filled<u8>(shoe.size().to_u64(), 255))]
+                bring(mut d, post, .Page { page: page_on(read, turn, "hello"), figures: [], pass: .Quick, knows_layout: false })?
+                let is_gone = t.pick(3) == 0
+                if is_gone { Mac.forget(turn) }
+                d.handle(event(.Pulled, turn), post)?
+                w.expect((Mac.held() & DRAGGING != 0) == (read == 0 && !is_gone), "only the screen under the pointer has to be read")
+                w.expect((d.session.phase == .Dragging) == (read == 0 && !is_gone), "a piece without a picture is not dragged")
+                w.expect(d.session.is_covering() == (read != 0), "a drag that cannot start leaves the screen frozen")
+                d.handle(event(.Escaped, turn), post)?
+                d.handle(event(.DragEnded, turn), post)?
             }
-            freeze(mut d, post, d.session.turn + 1)?
-            find(mut d, post, d.session.turn, "hello")?
-            d.handle(event(.Pulled, d.session.turn), post)?
-            wait(mut d, post, 30)?
-            d.handle(event(.DragEnded, d.session.turn), post)?
-            wait(mut d, post, 30)?
-            assert Mac.held() == 0
+            w.broken.clone()
+        })?
+        assert std.text.join(broken, "\n") == ""
+    } }
+}
+
+test "scrolling down gives a smaller piece or none, and scrolling back up ends where it began" (seed: u64) {
+    provide { std.sys.Host, std.mem.Arena } { provide { Mac } {
+        let broken = on_desk(seed, { d, post, t =>
+            let w = Walk {}
+            freeze(mut d, post)?
+            let across = 3 + t.pick(5).to_i64()
+            let lines = [nick.Line.from_words([nick.Word { text: "blood", area: nick.Area { x: 40 + i * 80, y: 36 + row * 26, w: 74, h: 18 } } for i in 0..across]) for row in 0..2 + t.pick(3).to_i64()]
+            bring(mut d, post, page_with(lines))?
+            d.handle(event(.ObjectsFound, 1), post)?
+            let turned = event(.Sized, 1)
+            turned.x = 44.0 + t.pick(across.to_u64() * 80 - 20).to_f64()
+            d.handle(Happening { kind: Kind.Ticked.number(), ..turned }, post)?
+            let seen: Vec<Option<Aim>> = [d.aim()]
+            let moved: u64 = 0
+            for button in [1u32, 1, 1, 1, 1, 2, 2, 2, 2, 2] {
+                turned.button = button
+                let was = d.aim()
+                d.handle(turned, post)?
+                let is_smaller = if was is .Some(a) && d.aim() is .Some(b) { b.item.area.size() < a.item.area.size() } else { false }
+                if d.aim() != was {
+                    moved += 1
+                    w.expect(is_smaller == (button == 1), "down is smaller and up is larger")
+                }
+                seen.push(d.aim())
+            }
+            w.expect(seen[0].is_some() && moved >= 4 && seen[seen.len() - 1] == seen[0], "the way back up ends where it began")
+            w.broken.clone()
+        })?
+        assert std.text.join(broken, "\n") == ""
+    } }
+}
+
+test "a dragged picture lives until its own drag has cooled, whatever the order" (seed: u64) {
+    provide { std.sys.Host, std.mem.Arena } { provide { Mac } {
+        let broken = on_desk(seed, { d, post, t =>
+            let w = Walk {}
+            let count = 2 + t.pick(4)
+            d.sent = [Sent { turn: i, path: "${d.folder}/$i.png" } for i in 0..count]
+            for s in d.sent { std.sys.Fs.write(s.path, [1])? }
+            let cooled: Vec<u64> = []
+            for _ in 0..count {
+                let turn = t.pick(count)
+                d.handle(event(.Cooled, turn), post)?
+                cooled.push(turn)
+                for i in 0..count { w.expect(std.sys.Fs.exists("${d.folder}/$i.png")? != cooled.contains(i), "only a cooled picture is gone") }
+            }
+            w.broken.clone()
+        })?
+        assert std.text.join(broken, "\n") == ""
+    } }
+}
+
+test "whatever numbers the apps send, only known roles are kept, each with its own box" {
+    verify.property(seed: 401, trials: 200) { mut t =>
+        let numbers: Vec<i32> = []
+        let wanted: Vec<nick.Node> = []
+        for _ in 0..t.pick(12) {
+            let role = t.pick(14).to_i32() - 2
+            let depth = t.pick(9).to_u32()
+            let box = [t.pick(4000).to_i32() - 2000 for _ in 0..4u64]
+            for n in [role, depth.to_i32(), box[0], box[1], box[2], box[3]] { numbers.push(n) }
+            if role >= 0 && role.to_u64() < ROLES.len() { wanted.push(nick.Node { role: ROLES[role.to_u64()], depth, area: nick.Area { x: box[0].to_i64(), y: box[1].to_i64(), w: box[2].to_i64(), h: box[3].to_i64() } }) }
         }
+        for _ in 0..t.pick(6) { numbers.push(7) }
+        let found = nodes_from(numbers)
+        found.len() == wanted.len() && [i for i in 0..found.len() if found[i].role != wanted[i].role || found[i].depth != wanted[i].depth || found[i].area != wanted[i].area].is_empty()
     }
 }

@@ -39,44 +39,6 @@ priv fn sentences_in(lines: [Line]) -> str {
     std.text.join(out, " / ")
 }
 
-test "two columns side by side never share a paragraph" {
-    assert paragraphs_in([row(0, 0, "Automate tasks using"), row(290, 4, "New ideas for"), row(0, 26, "the robot"), row(290, 30, "your whole team")]) == "Automate tasks using the robot / New ideas for your whole team"
-}
-
-test "a wrapped title is one paragraph and a menu is one per entry" {
-    assert paragraphs_in([row(0, 0, "Investing in people through"), row(0, 26, "health and education")]) == "Investing in people through health and education"
-    assert paragraphs_in([row(0, 0, "Storage"), row(0, 34, "Configuration"), row(0, 68, "Security")]) == "Storage / Configuration / Security"
-}
-
-test "a wider step between rows starts a new paragraph" {
-    let long = "many words that fill the whole row of this page"
-    assert paragraphs_in([row(0, 0, long), row(0, 26, long), row(0, 62, long), row(0, 88, long)]) == "$long $long / $long $long"
-}
-
-test "menu entries in one row are apart" {
-    assert paragraphs_in([row(0, 0, "Products"), row(140, 0, "Pricing"), row(260, 0, "Blog")]) == "Products / Pricing / Blog"
-}
-
-test "a sentence ends at its mark, not at a short form, a name or a number" {
-    assert sentences_in([row(0, 0, "Dr. Ada wrote version 2.1 for J. Smith and others."), row(0, 26, "It works well! Does it? Yes, e.g. here.")]) == "Dr. Ada wrote version 2.1 for J. Smith and others. / It works well! / Does it? / Yes, e.g. here."
-}
-
-test "a sentence that opens with a small i still opens" {
-    assert sentences_in([row(0, 0, "This is the first of them all. if you can read it, good.")]) == "This is the first of them all. / if you can read it, good."
-}
-
-test "a right to left row reads from the right and keeps its numbers in order" {
-    let line = row(0, 0, "2026 March مرحبا كلها الجملة هذه")
-    assert Block { area: line.area, lines: [line] }.layout().text == "هذه الجملة كلها مرحبا 2026 March"
-}
-
-test "wrapped rows paste with a space, Chinese rows without one" {
-    let line = row(0, 0, "靴は基本的に靴底を備えており")
-    let next = row(0, 26, "靴下のような構造のものは")
-    let l = blocks_of([line, next])[0].layout()
-    assert l.gap_before(1, false) == ""
-}
-
 priv fn code_row(y: i64, x: i64, text: str) -> Line {
     let at = x
     let words: Vec<Word> = []
@@ -87,106 +49,243 @@ priv fn code_row(y: i64, x: i64, text: str) -> Line {
     Line.from_words(move words)
 }
 
-test "line numbers beside code stay out of the code" {
-    let rows = ["function greet() {", "  return hello()", "}", "greet(world)"]
-    let lines: Vec<Line> = []
-    for i in 0..rows.len() {
-        let numbered = code_row(i.to_i64() * 26, 60, rows[i].trim())
-        let words: Vec<Word> = [Word { text: "${i + 9}", area: Area { x: 10, y: i.to_i64() * 26, w: 20, h: 20 } }]
-        for w in numbered.words { words.push(w.clone()) }
-        lines.push(Line.from_words(move words))
+priv const PITCH: i64 = 26
+
+priv fn is_too_wide(text: str, width: i64) -> bool { row(0, 0, text).area.w > width }
+
+priv fn wrapped(text: str, x: i64, y: i64, width: i64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let held = ""
+    for word in text.split(" ") {
+        let longer = if held.is_empty() { word.clone() } else { "$held $word" }
+        if !held.is_empty() && is_too_wide(longer, width) {
+            out.push(row(x, y + out.len().to_i64() * PITCH, held))
+            held = word.clone()
+        } else { held = longer }
     }
+    out.push(row(x, y + out.len().to_i64() * PITCH, held))
+    out
+}
+
+priv fn capital(word: str) -> str {
+    let out = std.text.ascii_upper_str(word[..1].clone())
+    out.push(word[1..])
+    out
+}
+
+priv fn draw_opening(mut t: std.Tape, count: u64) -> str { capital(draw_words(mut t, count)) }
+
+priv fn bottom_of(lines: [Line]) -> i64 { lines[lines.len() - 1].area.bottom() }
+
+priv fn together(a: [Line], b: [Line]) -> Vec<Line> {
+    let out = [l.clone() for l in a]
+    for l in b { out.push(l.clone()) }
+    out
+}
+
+test "two columns side by side never share a paragraph, whatever order their rows were found in" {
+    verify.property(seed: 171, trials: 300) { mut t =>
+        let by = draw_shift(mut t, 200, 200)
+        let left = draw_opening(mut t, 8 + t.pick(10))
+        let right = draw_opening(mut t, 8 + t.pick(10))
+        let lines = together(wrapped(left, by.x, by.y, 300), wrapped(right, by.x + 330 + t.pick(60).to_i64(), by.y + t.pick(5).to_i64(), 300))
+        shuffle(mut t, mut lines)
+        let found = paragraphs_in(lines)
+        found == "$left / $right" || found == "$right / $left"
+    }
+}
+
+test "a wrapped title is one paragraph, also when it is set in the middle" {
+    verify.property(seed: 172, trials: 300) { mut t =>
+        let title = draw_opening(mut t, 5 + t.pick(8))
+        let width = 260 + t.pick(200).to_i64()
+        let is_middle = t.bool()
+        let lines = [if is_middle { slid_line(l, Pixel { x: (width - l.area.w) / 2, y: 0 }) } else { l.clone() } for l in wrapped(title, 40, 40, width)]
+        paragraphs_in(lines) == title
+    }
+}
+
+test "a menu is one paragraph per entry, down a column, along a row, and in a code font" {
+    verify.property(seed: 173, trials: 300) { mut t =>
+        let entries = [capital(w) for w in draw_words(mut t, 3 + t.pick(4)).split(" ")]
+        let far = 30 + t.pick(30).to_i64()
+        let x = t.pick(100).to_i64()
+        let down = [row(x, i.to_i64() * (34 + far / 10), entries[i]) for i in 0..entries.len()]
+        let along: Vec<Line> = []
+        let coded: Vec<Line> = []
+        for e in entries {
+            along.push(row(if along.is_empty() { x } else { along[along.len() - 1].area.right() + far }, 0, e))
+            coded.push(code_row(0, coded.len().to_i64() * 130, e))
+        }
+        let want = std.text.join(entries, " / ")
+        paragraphs_in(down) == want && paragraphs_in(along) == want && paragraphs_in(coded) == want
+    }
+}
+
+test "a wider step between rows starts a new paragraph" {
+    verify.property(seed: 174, trials: 300) { mut t =>
+        let one = draw_words(mut t, 16 + t.pick(10))
+        let two = draw_words(mut t, 16 + t.pick(10))
+        let first = wrapped(one, 0, 0, 420)
+        let next = wrapped(two, 0, bottom_of(first) + 16 + t.pick(12).to_i64(), 420)
+        paragraphs_in(together(first, next)) == "$one / $two"
+    }
+}
+
+test "a sentence ends at its mark, not at a short form, a name or a number" {
+    verify.property(seed: 175, trials: 500) { mut t =>
+        let sentences: Vec<str> = []
+        for _ in 0..1 + t.pick(4) {
+            let words = [if t.pick(4) == 0 { ["Dr. Ada", "version 2.1", "J. Smith", "e.g. here", "No. ${t.pick(90)}", "etc", "Mrs. Lee", "vs. them"][t.pick(8)].clone() } else { draw_word(mut t) } for _ in 0..2 + t.pick(7)]
+            sentences.push("${["Then", "The", "If", "if", "Yes,", "7"][t.pick(6)]} ${std.text.join(words, " ")} ${draw_word(mut t)}${[".", "!", "?", "…", ".)", ".\""][t.pick(6)]}")
+        }
+        let l = Block { lines: [], area: Area { x: 0, y: 0, w: 0, h: 0 } }
+        for line in wrapped(std.text.join([s.clone() for s in sentences], " "), 0, 0, 900) { l.lines.push(line.clone()) }
+        let layout = l.layout()
+        [said(layout, r) for r in layout.sentences(Run { from: 0, to: layout.words.len() })] == sentences
+    }
+}
+
+test "a sentence may end in no" {
+    verify.property(seed: 176, trials: 100) { mut t =>
+        let first = "The ${draw_word(mut t)} is no."
+        let next = draw_opening(mut t, 3)
+        sentences_in([row(0, 0, "$first $next")]) == "$first / $next"
+    }
+}
+
+test "a right to left row reads from the right and keeps its numbers in order" {
+    verify.property(seed: 177, trials: 300) { mut t =>
+        let arabic = ["هذه", "الجملة", "كلها", "مرحبا", "بيت", "نهر"]
+        let read = [arabic[t.pick(6)].clone() for _ in 0..3 + t.pick(4)]
+        let straight = ["${2000 + t.pick(30)}", "March", "12"][..1 + t.pick(3)]
+        let at = t.pick(read.len() + 1)
+        let groups: Vec<str> = []
+        for i in 0..read.len() + 1 {
+            if i == at { groups.push(std.text.join([w.clone() for w in straight], " ")) }
+            if i < read.len() { groups.push(read[i].clone()) }
+        }
+        let shown: Vec<str> = []
+        for i in 0..groups.len() { shown.push(groups[groups.len() - 1 - i].clone()) }
+        let line = row(40, 40, std.text.join(shown, " "))
+        let layout = Block { area: line.area, lines: [line] }.layout()
+        std.text.join([layout.text[w.from..w.to].clone() for w in layout.words], " ") == std.text.join(groups, " ")
+    }
+}
+
+test "wrapped rows paste with a space, Chinese rows without one and never as code" {
+    verify.property(seed: 178, trials: 300) { mut t =>
+        let signs = "靴下のような構造のものは基本的に底を備えており".chars()
+        let dense: Vec<str> = []
+        let all = [c for c in signs]
+        for _ in 0..4u64 {
+            let part = ""
+            for _ in 0..6u64 { std.text.push_char(mut part, all[t.pick(all.len())]) }
+            dense.push(part)
+        }
+        let rows = blocks_of([row(0, 0, dense[0]), row(0, PITCH, dense[1])])[0].layout()
+        let even = blocks_of([code_row(0, 0, "${dense[0]} ${dense[1]}"), code_row(PITCH, 0, "${dense[2]} ${dense[3]}")])[0].layout()
+        let plain = blocks_of([row(0, 0, draw_word(mut t)), row(0, PITCH, draw_word(mut t))])[0].layout()
+        rows.gap_before(1, false) == "" && plain.gap_before(1, false) == " " && !even.is_code
+    }
+}
+
+priv fn block_from(lines: [Line]) -> Block {
     let area = lines[0].area
-    for line in lines { area = area.joined(line.area) }
-    let parts = columns_of(Block { lines, area })
-    assert parts.len() == 2
-    assert parts[1].layout().text == "function greet() {\nreturn hello()\n}\ngreet(world)"
+    for l in lines { area = area.joined(l.area) }
+    Block { lines: [l.clone() for l in lines], area }
 }
 
-test "code whose rows start with other numbers keeps them" {
-    let lines: Vec<Line> = [code_row(0, 0, "10 PRINT(HELLO)"), code_row(26, 0, "20 PRINT(AGAIN)"), code_row(52, 0, "30 GOTO(FIRST)")]
-    let area = lines[0].area.joined(lines[2].area)
-    assert columns_of(Block { lines, area }).len() == 1
-}
-
-test "a menu in a code font is a menu" {
-    assert paragraphs_in([code_row(0, 0, "SECURITY"), code_row(0, 110, "POLITICS"), code_row(0, 220, "BUSINESS"), code_row(0, 330, "SCIENCE")]) == "SECURITY / POLITICS / BUSINESS / SCIENCE"
+test "line numbers beside code stay out of the code, and other numbers stay in it" {
+    verify.property(seed: 179, trials: 300) { mut t =>
+        let first = 1 + t.pick(900)
+        let step = 1 + t.pick(3)
+        let lines: Vec<Line> = []
+        let code: Vec<str> = []
+        for i in 0..3 + t.pick(8) {
+            code.push("${draw_word(mut t)}(${draw_word(mut t)});")
+            let words: Vec<Word> = [Word { text: "${first + i * step}", area: Area { x: 10, y: i.to_i64() * PITCH, w: "${first + i * step}".len().to_i64() * 10, h: 20 } }]
+            for w in code_row(i.to_i64() * PITCH, 60, code[i]).words { words.push(w.clone()) }
+            lines.push(Line.from_words(move words))
+        }
+        let parts = columns_of(block_from(lines))
+        if step == 1 { parts.len() == 2 && parts[1].layout().text == std.text.join(code, "\n") } else { parts.len() == 1 }
+    }
 }
 
 test "a passage that starts above a picture and runs on beside it is whole" {
-    let narrow = "the words of this row stop at the picture"
-    let wide = "the words of this row go all the way across the page below the picture"
-    let lines = [row(0, 0, wide), row(0, 60, narrow), row(0, 86, narrow), row(0, 112, narrow), row(0, 138, "and end here."), row(0, 190, wide), row(0, 216, wide)]
-    for i in 2..4u64 { lines[i].room = Room { to: lines[i].area.right() + 6, ..ANYWHERE } }
-    assert paragraphs_in(lines) == "$wide / $narrow $narrow $narrow and end here. / $wide $wide"
+    verify.property(seed: 180, trials: 200) { mut t =>
+        let above = draw_words(mut t, 12)
+        let beside = "${draw_words(mut t, 22 + t.pick(6))}."
+        let below = draw_words(mut t, 24)
+        let first = [row(0, 0, above)]
+        let narrow = wrapped(beside, 0, 54 + t.pick(10).to_i64(), 440)
+        for i in 1..narrow.len() - 1 { narrow[i].room = Room { to: 446, ..ANYWHERE } }
+        let last = wrapped(below, 0, bottom_of(narrow) + 30 + t.pick(10).to_i64(), 760)
+        paragraphs_in(together(together(first, narrow), last)) == "$above / $beside / $below"
+    }
 }
 
 test "the first row of a passage stays with it when a box begins beside the second" {
-    let long = "a very wide row of tools that reaches far over the box on the right of the page"
-    let part = "the words of this row stop at the box"
-    let lines = [row(0, 0, long), row(0, 30, part), row(0, 56, part), row(0, 82, part)]
-    for i in 2..4u64 { lines[i].room = Room { to: lines[i].area.right() + 6, ..ANYWHERE } }
-    assert paragraphs_in(lines) == "$long $part $part $part"
+    verify.property(seed: 181, trials: 200) { mut t =>
+        let long = draw_opening(mut t, 12)
+        let rest = draw_words(mut t, 18 + t.pick(8))
+        let narrow = wrapped(rest, 0, 30, 440)
+        for i in 1..narrow.len() { narrow[i].room = Room { to: 446, ..ANYWHERE } }
+        paragraphs_in(together([row(0, 0, long)], narrow)) == "$long $rest"
+    }
 }
 
 test "a window's last row never joins the text that shows below the window" {
-    let lines = [row(290, 0, "return early"), row(290, 26, "}"), row(0, 60, "kitchen winter winter garden market history")]
-    for i in 0..1u64 { lines[i].room = Room { from: 258, to: 854, ..ANYWHERE } }
-    assert stitched(blocks_of(lines)).len() == 2
-}
-
-priv fn uneven(count: i64) -> Block {
-    let words = [Word { text: "\"limits\":", area: Area { x: (i % 4) * 240, y: i / 4 * 40, w: if i % 2 == 0 { 193 } else { 207 }, h: 30 } } for i in 0..count]
-    let lines = [Line.from_words([w.clone()]) for w in words]
-    blocks_of(lines)[0].clone()
+    verify.property(seed: 182, trials: 200) { mut t =>
+        let edge = 240 + t.pick(100).to_i64()
+        let inside = Room { from: edge, to: edge + 600, ..ANYWHERE }
+        let far = [Line { room: inside, ..row(edge + 30, 0, draw_words(mut t, 2)) }, row(edge + 30, 26, "}"), row(0, 58 + t.pick(8).to_i64(), draw_words(mut t, 7))]
+        let under = [Line { room: Room { bottom: 24, ..ANYWHERE }, ..row(0, 0, draw_words(mut t, 4)) }, row(0, 28 + t.pick(6).to_i64(), draw_words(mut t, 4))]
+        stitched(blocks_of(far)).len() == 2 && stitched(blocks_of(under)).len() == 2
+    }
 }
 
 test "quotes make letters look a little uneven, which many words may be and few may not" {
-    assert uneven(12).layout().is_code
-    assert !uneven(8).layout().is_code
+    verify.property(seed: 183, trials: 100) { mut t =>
+        let count = 4 + t.pick(9).to_i64() * 2
+        let words = [Word { text: "\"limits\":", area: Area { x: (i % 4) * 240, y: i / 4 * 40, w: if i % 2 == 0 { 193 } else { 207 }, h: 30 } } for i in 0..count]
+        blocks_of([Line.from_words([w.clone()]) for w in words])[0].layout().is_code == (count >= 10)
+    }
 }
 
-test "a sentence may end in no, and No. before a number does not end one" {
-    assert sentences_in([row(0, 0, "The answer is no. Then we left.")]) == "The answer is no. / Then we left."
-    assert sentences_in([row(0, 0, "Read No. 5 before the others.")]) == "Read No. 5 before the others."
-}
-
-test "a row under a window with the same left edge stays out of the window" {
-    let lines = [row(0, 0, "return early from here"), row(0, 30, "Winter garden market history")]
-    lines[0].room = Room { bottom: 24, ..ANYWHERE }
-    assert stitched(blocks_of(lines)).len() == 2
-}
-
-test "a short row that ends in a linking word goes on in the next" {
-    let wide = "Winter garden market history of old river towns"
-    assert paragraphs_in([row(0, 0, "Learn more about the"), row(0, 26, wide)]) == "Learn more about the $wide"
-    assert paragraphs_in([row(0, 0, "Learn more about gardens"), row(0, 26, wide)]) == "Learn more about gardens / $wide"
+test "a short row goes on in the next only when it ends in a linking word" {
+    verify.property(seed: 184, trials: 300) { mut t =>
+        let wide = draw_opening(mut t, 7)
+        let start = "Learn more ${draw_word(mut t)}"
+        let link = ["the", "of", "and", "with", "your", "for"][t.pick(6)]
+        paragraphs_in([row(0, 0, "$start $link"), row(0, PITCH, wide)]) == "$start $link $wide" && paragraphs_in([row(0, 0, "$start ${draw_word(mut t)}"), row(0, PITCH, wide)]).contains(" / $wide")
+    }
 }
 
 test "a row with room left for the next word ends its paragraph" {
-    let wide = "Many words that fill the whole row of this page from side to side"
-    let short = "and it ends with these words"
-    assert paragraphs_in([row(0, 0, wide), row(0, 30, short), row(0, 60, wide)]) == "$wide $short / $wide"
+    verify.property(seed: 185, trials: 300) { mut t =>
+        let one = "${draw_opening(mut t, 9)} ${draw_words(mut t, 3)}"
+        let two = draw_opening(mut t, 9)
+        let first = [row(0, 0, draw_opening(mut t, 9)), row(0, 30, draw_words(mut t, 5))]
+        let next = [row(0, 60, two)]
+        one.len() > 0 && paragraphs_in(together(first, next)) == "${line_text(first[0])} ${line_text(first[1])} / $two"
+    }
 }
 
 test "a list of long and short entries is one paragraph per entry" {
-    let wide = "Many words that fill the whole row of this page from side to side"
-    let short = "Six short words stand right here"
-    assert paragraphs_in([row(0, 0, wide), row(0, 30, short), row(0, 60, wide), row(0, 90, short), row(0, 120, wide)]) == "$wide / $short / $wide / $short / $wide"
-}
-
-test "a title set in the middle is one paragraph" {
-    assert paragraphs_in([row(0, 0, "Investing in people through health"), row(90, 26, "every single day")]) == "Investing in people through health every single day"
+    verify.property(seed: 186, trials: 300) { mut t =>
+        let entries = [draw_opening(mut t, if i % 2 == 0 { 10 } else { 5 }) for i in 0..5 + t.pick(3) * 2]
+        paragraphs_in([row(0, i.to_i64() * 30, entries[i]) for i in 0..entries.len()]) == std.text.join(entries, " / ")
+    }
 }
 
 test "a bullet stays with the text it stands before" {
-    let words: Vec<Word> = [Word { text: "•", area: Area { x: 0, y: 0, w: 8, h: 20 } }]
-    for w in row(40, 0, "Buy more milk today").words { words.push(w.clone()) }
-    let line = Line.from_words(move words)
-    assert paragraphs_in([line]) == "• Buy more milk today"
-}
-
-test "Chinese rows have even letters and are still not code" {
-    let rows = [code_row(0, 0, "靴下のような 構造のものは"), code_row(26, 0, "靴は基本的に 靴底を備えて")]
-    assert !blocks_of(rows)[0].layout().is_code
+    verify.property(seed: 187, trials: 300) { mut t =>
+        let mark = ["•", "-", "–", "1.", "12)", "●"][t.pick(6)]
+        let text = draw_opening(mut t, 2 + t.pick(5))
+        let words: Vec<Word> = [Word { text: mark.clone(), area: Area { x: 0, y: 0, w: 8, h: 20 } }]
+        for w in row(20 + t.pick(24).to_i64(), 0, text).words { words.push(w.clone()) }
+        paragraphs_in([Line.from_words(move words)]) == "$mark $text"
+    }
 }

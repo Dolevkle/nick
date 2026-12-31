@@ -1,0 +1,19 @@
+namespace nick.mac
+
+pub const EDGE_PATH: str = "nick/mac/native/edge.h"
+
+priv fn c_enum(name: str, start: u64, cases: [str]) -> str {
+    let values = ["    ${cases[i].replace(".", "")} = ${start + i}," for i in 0..cases.len()]
+    "typedef enum {\n${std.text.join(values, "\n")}\n} $name;"
+}
+
+pub fn edge() -> str {
+    abi.c_header("NICK_EDGE_H", [
+        c_enum("Kind", 1, ["$k" for k in KINDS])
+        c_enum("Role", 0, ["$r" for r in ROLES])
+        abi.C.c_decl(Option<Happening>.None)
+        abi.C.c_decl(Option<Place>.None)
+        abi.C.c_decl(Option<nick.Scene>.None)
+        C_for_Mac()
+    ])
+}

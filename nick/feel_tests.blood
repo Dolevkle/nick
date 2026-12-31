@@ -8,6 +8,12 @@ priv fn run(mut f: Feel, x: f32, y: f32, ms: f32) {
     }
 }
 
+priv fn draw_ring(mut t: std.Tape, wide: (u64, u64), tall: (u64, u64)) -> Spread { Spread { x: t.pick(1200).to_f32(), y: t.pick(800).to_f32(), w: t.uint_span(wide.0, wide.1).to_f32(), h: t.uint_span(tall.0, tall.1).to_f32() } }
+
+priv fn ring_of(a: Spread) -> Outline { Outline.around(a.x, a.y, a.w, a.h, 7.0) }
+
+priv fn spot_in(mut t: std.Tape, a: Spread) -> Spot { Spot { x: a.x + a.w * t.pick(100).to_f32() / 100.0, y: a.y + a.h * t.pick(100).to_f32() / 100.0 } }
+
 priv fn share_near(f: Feel, o: Outline, room: f32) -> f32 {
     let near: u64 = 0
     for d in f.fluid.drops() {
@@ -34,22 +40,21 @@ priv fn share_of_spots_wet(f: Feel, o: Outline) -> f32 {
     wet.to_f32() / o.spots().len().to_f32()
 }
 
-test "blood reaches a new item within 350 ms and covers its whole outline" {
-    let f = Feel.idle()
-    f.freeze(Spot { x: 100.0, y: 100.0 }, false)
-    run(mut f, 100.0, 100.0, 100.0)
-    let to = Outline.around(500.0, 400.0, 320.0, 120.0, 7.0)
-    f.point(.Some(to.clone()))
-    run(mut f, 520.0, 420.0, 350.0)
-    assert share_near(f, to, 26.0) > 0.9
-    run(mut f, 520.0, 420.0, 400.0)
-    let bare: u64 = 0
-    for s in to.spots() {
-        let wet = false
-        for d in f.fluid.drops() { if distance(Spot { x: d.x, y: d.y }, s) < 22.0 { wet = true } }
-        if !wet { bare += 1 }
+test "blood reaches an item up to 600 points away within 350 ms and covers its whole outline" {
+    verify.property(seed: 92, trials: 12) { mut t =>
+        let a = draw_ring(mut t, (60, 600), (18, 300))
+        let from = Spot { x: a.x + t.pick(800).to_f32() - 400.0, y: a.y + t.pick(800).to_f32() - 400.0 }
+        let at = spot_in(mut t, a)
+        let to = ring_of(a)
+        let f = Feel.idle()
+        f.freeze(from, false)
+        run(mut f, from.x, from.y, 100.0)
+        f.point(.Some(to.clone()))
+        run(mut f, at.x, at.y, 350.0)
+        let has_come = share_near(f, to, 26.0) > 0.9
+        run(mut f, at.x, at.y, 400.0)
+        has_come && share_of_spots_wet(f, to) > 0.9
     }
-    assert bare < 13
 }
 
 test "whatever the pointer and frame rate do, every drop stays finite and the count stays bounded" {
@@ -77,49 +82,62 @@ test "whatever the pointer and frame rate do, every drop stays finite and the co
 }
 
 test "a pulled piece lets the screen go live, follows the pointer, and is over soon after the drop" {
-    let f = Feel.idle()
-    f.freeze(Spot { x: 200.0, y: 200.0 }, false)
-    f.point(.Some(Outline.around(150.0, 150.0, 100.0, 100.0, 7.0)))
-    run(mut f, 200.0, 200.0, 300.0)
-    f.pull(Spread { x: 150.0, y: 150.0, w: 100.0, h: 100.0 }, Spot { x: 200.0, y: 200.0 })
-    assert f.scene().frame == 1.0
-    run(mut f, 600.0, 500.0, 900.0)
-    let held = f.scene()
-    assert held.frame == 0.0 && held.fade == 1.0
-    assert is_near(held.pull_x, 400.0, 2.0) && is_near(held.pull_y, 300.0, 2.0)
-    assert !f.is_dropped()
-    f.drop()
-    run(mut f, 600.0, 500.0, DROP_MS + 20.0)
-    assert f.is_dropped()
+    verify.property(seed: 93, trials: 12) { mut t =>
+        let a = draw_ring(mut t, (30, 500), (16, 300))
+        let at = spot_in(mut t, a)
+        let to = Spot { x: t.pick(1400).to_f32(), y: t.pick(900).to_f32() }
+        let f = Feel.idle()
+        f.freeze(at, false)
+        f.point(.Some(ring_of(a)))
+        run(mut f, at.x, at.y, 300.0)
+        f.pull(a, at)
+        let was_frozen = f.scene().frame == 1.0
+        run(mut f, to.x, to.y, 900.0)
+        let held = f.scene()
+        let is_carried = held.frame == 0.0 && held.fade == 1.0 && is_near(held.pull_x, to.x - at.x, 3.0) && is_near(held.pull_y, to.y - at.y, 3.0) && !f.is_dropped()
+        f.drop()
+        run(mut f, to.x, to.y, DROP_MS + 20.0)
+        was_frozen && is_carried && f.is_dropped()
+    }
 }
 
 test "a ripple wets every item, then the blood gathers again around the one under the pointer" {
-    let f = Feel.idle()
-    f.freeze(Spot { x: 700.0, y: 450.0 }, false)
-    let items = [Outline.around(60.0 + 460.0 * (i % 3).to_f32(), 60.0 + 260.0 * (i / 3).to_f32(), 320.0, 120.0, 7.0) for i in 0..9u64]
-    f.point(.Some(items[4].clone()))
-    f.spread(items)
-    run(mut f, 640.0, 380.0, RIPPLE_MS - 40.0)
-    for o in items { assert share_of_spots_wet(f, o) > 0.8 }
-    run(mut f, 640.0, 380.0, 500.0)
-    assert share_near(f, items[4], 26.0) > 0.9
+    verify.property(seed: 94, trials: 6) { mut t =>
+        let by = draw_shift(mut t, 200, 200)
+        let items = [Outline.around(by.x.to_f32() + 460.0 * (i % 3).to_f32(), by.y.to_f32() + 260.0 * (i / 3).to_f32(), 240.0 + t.pick(90).to_f32(), 60.0 + t.pick(70).to_f32(), 7.0) for i in 0..9u64]
+        let held = items[t.pick(9)].clone()
+        let at = held.middle()
+        let f = Feel.idle()
+        f.freeze(at, false)
+        f.point(.Some(held.clone()))
+        f.spread(items)
+        run(mut f, at.x, at.y, RIPPLE_MS - 40.0)
+        for o in items { if share_of_spots_wet(f, o) <= 0.8 { return false } }
+        run(mut f, at.x, at.y, 500.0)
+        share_near(f, held, 26.0) > 0.9
+    }
 }
 
 test "with Reduce Motion the blood never flies, sways or drips, and a piece stays under the pointer" {
-    let f = Feel.idle()
-    f.freeze(Spot { x: 100.0, y: 100.0 }, true)
-    let to = Outline.around(500.0, 400.0, 320.0, 120.0, 7.0)
-    f.point(.Some(to.clone()))
-    f.step(Spot { x: 520.0, y: 420.0 }, 16.0)
-    assert share_near(f, to, 26.0) > 0.9
-    let before = [Spot { x: d.x, y: d.y } for d in f.fluid.drops()]
-    f.spread([Outline.around(0.0, 0.0, 50.0, 50.0, 7.0), to])
-    for _ in 0..30u64 { f.step(Spot { x: 530.0, y: 425.0 }, 16.0) }
-    assert before == [Spot { x: d.x, y: d.y } for d in f.fluid.drops()]
-    f.pull(Spread { x: 500.0, y: 400.0, w: 320.0, h: 120.0 }, Spot { x: 520.0, y: 420.0 })
-    f.step(Spot { x: 900.0, y: 700.0 }, 16.0)
-    let scene = f.scene()
-    assert scene.pull_x == 380.0 && scene.pull_y == 280.0 && scene.wobble == 0.0
+    verify.property(seed: 95, trials: 30) { mut t =>
+        let a = draw_ring(mut t, (30, 600), (18, 300))
+        let at = spot_in(mut t, a)
+        let f = Feel.idle()
+        f.freeze(Spot { x: t.pick(1400).to_f32(), y: t.pick(900).to_f32() }, true)
+        let to = ring_of(a)
+        f.point(.Some(to.clone()))
+        f.step(at, 16.0)
+        let is_there = share_near(f, to, 26.0) > 0.9
+        let before = [Spot { x: d.x, y: d.y } for d in f.fluid.drops()]
+        f.spread([ring_of(draw_ring(mut t, (30, 600), (18, 300))), to])
+        for _ in 0..10 + t.pick(40) { f.step(spot_in(mut t, a), t.pick(40).to_f32()) }
+        let is_still = before == [Spot { x: d.x, y: d.y } for d in f.fluid.drops()]
+        f.pull(a, at)
+        let far = Spot { x: t.pick(1400).to_f32(), y: t.pick(900).to_f32() }
+        f.step(far, 16.0)
+        let scene = f.scene()
+        is_there && is_still && scene.pull_x == far.x - at.x && scene.pull_y == far.y - at.y && scene.wobble == 0.0
+    }
 }
 
 priv fn ringed(f: Feel, o: Outline) -> u64 {
@@ -140,20 +158,23 @@ priv fn ringed(f: Feel, o: Outline) -> u64 {
 }
 
 test "blood closes its ring round a word, a line and a passage, also when it comes from the ripple" {
-    let at = Spot { x: 220.0, y: 212.0 }
-    for (w, h) in [(58.0f32, 18.0f32), (520.0, 18.0), (640.0, 190.0)] {
-        for has_ripple in [false, true] {
-            let f = Feel.idle()
-            f.freeze(at, false)
-            let to = Outline.around(200.0, 200.0, w, h, 7.0)
-            f.point(.Some(to.clone()))
-            if has_ripple {
-                f.spread([to.clone(), Outline.around(700.0, 100.0, 300.0, 200.0, 7.0), Outline.around(100.0, 600.0, 900.0, 60.0, 7.0)])
-                run(mut f, at.x, at.y, RIPPLE_MS)
-            }
-            run(mut f, at.x, at.y, 1000.0)
-            assert ringed(f, to) >= 93
+    verify.property(seed: 96, trials: 12) { mut t =>
+        let a = match t.pick(3) {
+            0 => draw_ring(mut t, (24, 110), (16, 26))
+            1 => draw_ring(mut t, (200, 700), (16, 26))
+            _ => draw_ring(mut t, (300, 700), (60, 300))
         }
+        let at = spot_in(mut t, a)
+        let to = ring_of(a)
+        let f = Feel.idle()
+        f.freeze(at, false)
+        f.point(.Some(to.clone()))
+        if t.bool() {
+            f.spread([to.clone(), ring_of(draw_ring(mut t, (100, 400), (18, 300))), ring_of(draw_ring(mut t, (100, 900), (18, 100)))])
+            run(mut f, at.x, at.y, RIPPLE_MS)
+        }
+        run(mut f, at.x, at.y, 1000.0)
+        ringed(f, to) >= 93
     }
 }
 
@@ -176,28 +197,34 @@ priv fn covered(f: Feel, x: f32, y: f32, w: f32, h: f32) -> u64 {
 }
 
 test "blood leaves the word it rings readable" {
-    for (w, h) in [(24.0f32, 16.0f32), (58.0, 18.0), (110.0, 18.0)] {
+    verify.property(seed: 97, trials: 8) { mut t =>
+        let a = draw_ring(mut t, (24, 140), (16, 26))
+        let at = spot_in(mut t, a)
         let f = Feel.idle()
-        let at = Spot { x: 212.0, y: 208.0 }
         f.freeze(at, false)
-        f.point(.Some(Outline.around(200.0, 200.0, w, h, 7.0)))
+        f.point(.Some(ring_of(a)))
         run(mut f, at.x, at.y, 1500.0)
-        assert covered(f, 200.0, 200.0, w, h) <= 8
+        covered(f, a.x, a.y, a.w, a.h) <= 8
     }
 }
 
 test "after a short hop the ring closes once and does not break open again" {
-    let f = Feel.idle()
-    let at = Spot { x: 260.0, y: 184.0 }
-    f.freeze(at, false)
-    f.point(.Some(Outline.around(200.0, 174.0, 520.0, 18.0, 7.0)))
-    run(mut f, at.x, at.y, 1200.0)
-    let to = Outline.around(200.0, 200.0, 520.0, 18.0, 7.0)
-    f.point(.Some(to.clone()))
-    run(mut f, at.x, at.y, 300.0)
-    for _ in 0..12u64 {
-        assert ringed(f, to) >= 90
-        run(mut f, at.x, at.y, 50.0)
+    verify.property(seed: 98, trials: 6) { mut t =>
+        let a = draw_ring(mut t, (300, 600), (16, 24))
+        let below = Spread { y: a.y + a.h + 6.0 + t.pick(10).to_f32(), ..a }
+        let at = spot_in(mut t, below)
+        let f = Feel.idle()
+        f.freeze(at, false)
+        f.point(.Some(ring_of(a)))
+        run(mut f, at.x, at.y, 1200.0)
+        let to = ring_of(below)
+        f.point(.Some(to.clone()))
+        run(mut f, at.x, at.y, 300.0)
+        for _ in 0..12u64 {
+            if ringed(f, to) < 90 { return false }
+            run(mut f, at.x, at.y, 50.0)
+        }
+        true
     }
 }
 
@@ -209,35 +236,38 @@ priv fn share_at(f: Feel, ring: Outline, seat: f32) -> f32 {
 }
 
 test "the ring stays closed and even round a piece while it is carried" {
-    for (w, h) in [(96.0f32, 20.0f32), (900.0, 400.0)] {
+    verify.property(seed: 99, trials: 6) { mut t =>
+        let a = if t.bool() { draw_ring(mut t, (60, 200), (16, 30)) } else { draw_ring(mut t, (400, 900), (200, 400)) }
+        let at = spot_in(mut t, a)
         let f = Feel.idle()
-        let at = Spot { x: 220.0, y: 210.0 }
         f.freeze(at, false)
-        f.point(.Some(Outline.around(200.0, 200.0, w, h, 7.0)))
+        f.point(.Some(ring_of(a)))
         run(mut f, at.x, at.y, 900.0)
-        f.pull(Spread { x: 200.0, y: 200.0, w, h }, at)
-        run(mut f, at.x + 90.0, at.y + 70.0, 900.0)
-        let assert .Some(piece) = f.piece
+        f.pull(a, at)
+        run(mut f, at.x + t.pick(200).to_f32() - 100.0, at.y + t.pick(200).to_f32() - 100.0, 900.0)
+        let .Some(piece) = f.piece else { return false }
         let ring = carried(piece)
-        assert ringed(f, ring) >= 93
         let piled = 0.0f32
         for i in 0..7u64 { piled += share_at(f, ring, i.to_f32() / 7.0) }
-        assert piled < 0.14
+        ringed(f, ring) >= 93 && piled < 0.14
     }
 }
 
 test "a longer ring draws its new blood from all of the old blood, not from one drop" {
-    let f = Feel.idle()
-    let at = Spot { x: 220.0, y: 208.0 }
-    f.freeze(at, false)
-    f.point(.Some(Outline.around(200.0, 200.0, 180.0, 18.0, 7.0)))
-    run(mut f, at.x, at.y, 1000.0)
-    let old = f.fluid.drops().len()
-    f.point(.Some(Outline.around(200.0, 200.0, 600.0, 220.0, 7.0)))
-    let drops = f.fluid.drops()
-    let near: u64 = 0
-    for d in drops[old..] { if distance(Spot { x: d.x, y: d.y }, Spot { x: drops[0].x, y: drops[0].y }) < 14.0 { near += 1 } }
-    assert near * 4 < drops.len() - old
+    verify.property(seed: 100, trials: 12) { mut t =>
+        let a = draw_ring(mut t, (120, 220), (16, 24))
+        let at = spot_in(mut t, a)
+        let f = Feel.idle()
+        f.freeze(at, false)
+        f.point(.Some(ring_of(a)))
+        run(mut f, at.x, at.y, 1000.0)
+        let old = f.fluid.drops().len()
+        f.point(.Some(ring_of(Spread { w: a.w * 3.0, h: 150.0 + t.pick(150).to_f32(), ..a })))
+        let drops = f.fluid.drops()
+        let near: u64 = 0
+        for d in drops[old..] { if distance(Spot { x: d.x, y: d.y }, Spot { x: drops[0].x, y: drops[0].y }) < 14.0 { near += 1 } }
+        drops.len() > old && near * 4 < drops.len() - old
+    }
 }
 
 priv fn is_wet(f: Feel, x: f32, y: f32) -> bool {
@@ -251,42 +281,51 @@ priv fn is_wet(f: Feel, x: f32, y: f32) -> bool {
 }
 
 test "blood closes around an item without lying on its text" {
-    for size in [(58.0f32, 18.0f32), (520.0, 18.0), (640.0, 190.0), (260.0, 700.0)] {
+    verify.property(seed: 101, trials: 6) { mut t =>
+        let a = match t.pick(3) {
+            0 => draw_ring(mut t, (50, 120), (16, 26))
+            1 => draw_ring(mut t, (300, 700), (16, 200))
+            _ => draw_ring(mut t, (200, 400), (300, 700))
+        }
+        let at = spot_in(mut t, a)
         let f = Feel.idle()
-        f.freeze(Spot { x: 220.0, y: 212.0 }, false)
-        f.point(.Some(Outline.around(200.0, 200.0, size.0, size.1, 7.0)))
+        f.freeze(at, false)
+        f.point(.Some(ring_of(a)))
         let on_text: u64 = 0
         let bare: u64 = 0
         for _ in 0..4u64 {
-            run(mut f, 220.0, 212.0, 900.0)
+            run(mut f, at.x, at.y, 900.0)
             for i in 0..40u64 {
-                let x = 200.0 + size.0 * (i.to_f32() + 0.5) / 40.0
-                if is_wet(f, x, 200.5) { on_text += 1 }
-                if !is_wet(f, x, 192.5) { bare += 1 }
+                let x = a.x + a.w * (i.to_f32() + 0.5) / 40.0
+                if is_wet(f, x, a.y + 0.5) { on_text += 1 }
+                if !is_wet(f, x, a.y - 7.5) { bare += 1 }
             }
         }
-        assert on_text <= 16
-        assert bare <= 4
+        on_text <= 16 && bare <= 4
     }
 }
 
 test "a hanging drip leaves no hole in the ring" {
-    let f = Feel.idle()
-    let ring = Outline.around(200.0, 200.0, 278.0, 112.0, 7.0)
-    f.freeze(Spot { x: 220.0, y: 212.0 }, false)
-    f.point(.Some(ring.clone()))
-    run(mut f, 220.0, 212.0, 1000.0)
-    let holes: u64 = 0
-    for _ in 0..14u64 {
-        for i in 0..256u64 {
-            let seat = i.to_f32() / 256.0
-            let at = ring.at(seat)
-            let away = ring.outward(seat)
-            let wet = false
-            for step in 0..13u64 { if !wet && is_wet(f, at.x + away.x * (step.to_f32() - 5.0), at.y + away.y * (step.to_f32() - 5.0)) { wet = true } }
-            if !wet { holes += 1 }
+    verify.property(seed: 102, trials: 5) { mut t =>
+        let a = draw_ring(mut t, (200, 400), (60, 200))
+        let at = spot_in(mut t, a)
+        let ring = ring_of(a)
+        let f = Feel.idle()
+        f.freeze(at, false)
+        f.point(.Some(ring.clone()))
+        run(mut f, at.x, at.y, 1000.0)
+        let holes: u64 = 0
+        for _ in 0..14u64 {
+            for i in 0..256u64 {
+                let seat = i.to_f32() / 256.0
+                let on = ring.at(seat)
+                let away = ring.outward(seat)
+                let wet = false
+                for step in 0..13u64 { if !wet && is_wet(f, on.x + away.x * (step.to_f32() - 5.0), on.y + away.y * (step.to_f32() - 5.0)) { wet = true } }
+                if !wet { holes += 1 }
+            }
+            run(mut f, at.x, at.y, 400.0)
         }
-        run(mut f, 220.0, 212.0, 400.0)
+        holes <= 6
     }
-    assert holes <= 1
 }

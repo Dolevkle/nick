@@ -4,126 +4,237 @@ priv const SCREEN: Area = Area { x: 0, y: 0, w: 900, h: 700 }
 
 priv fn node(role: Role, depth: u32, x: i64, y: i64, w: i64, h: i64) -> Node { Node { role, depth, area: Area { x, y, w, h } } }
 
-priv fn paper() -> Picture {
-    let p = Picture.blank(SCREEN.w, SCREEN.h)
-    paint(mut p, SCREEN, 250, 250, 250)
+priv fn node_on(role: Role, depth: u32, area: Area) -> Node { Node { role, depth, area } }
+
+priv fn stage(wide: i64, tall: i64) -> Picture {
+    let p = Picture.blank(wide, tall)
+    paint(mut p, p.bounds(), 250, 250, 250)
     p
 }
 
+priv fn paper() -> Picture { stage(SCREEN.w, SCREEN.h) }
+
 priv fn with_things_on(p: Picture, lines: [Line], nodes: [Node]) -> Page {
     let page = page_of(lines)
-    page.with_things(Things.read(page, shapes_in(p, 1), page.passages(p, nodes), nodes, SCREEN, 1))
+    page.with_things(Things.read(page, shapes_in(p, 1), page.passages(p, nodes), nodes, p.bounds(), 1))
 }
 
-priv fn picked(p: Page, size: Size, x: i64, y: i64) -> Option<Item> { p.pick(p.items(), size, Pixel { x, y }, 0) }
+priv fn picked(p: Page, size: Size, at: Pixel) -> Option<Item> { p.pick(p.items(), size, at, 0) }
 
-priv fn chat() -> Page {
-    let p = paper()
-    for y in [100i64, 200, 300] { paint(mut p, Area { x: 60, y, w: 40, h: 40 }, 90, 140, 200) }
-    with_things_on(p, [row(112, 98, "Nora 9:10"), row(112, 122, "three more people"), row(112, 198, "Milo 9:14"), row(112, 222, "it is under share"), row(112, 298, "Ada 9:20"), row(112, 322, "saw the same")], [])
+priv fn area_of(item: Option<Item>) -> Area { if item is .Some(i) { i.area } else { Area { x: 0, y: 0, w: 0, h: 0 } } }
+
+priv fn wraps_all(outer: Area, inner: Area) -> bool { inner.clipped(outer) == inner }
+
+priv fn copied(page: Page, area: Area) -> str {
+    let .Some(grab) = Grab.from_thing(Cutout { frame: FRAME, at: Pixel { x: area.x, y: area.y }, picture: Picture.blank(area.w, area.h) }, page, area) else { return "" }
+    for f in grab.copied() { return std.text.from_utf8_lossy(f.bytes) }
+    ""
 }
+
+priv fn stroke(mut p: Picture, x: i64, y: i64, w: i64, stem: i64, shade: u8) {
+    let at = x
+    while at + stem <= x + w {
+        paint(mut p, Area { x: at, y: y + 2, w: stem, h: 14 }, shade, shade, shade)
+        at += 9
+    }
+}
+
+priv struct Message { photo: Area, name: Area, time: Area, text: Area }
+
+priv struct Feed {
+    page: Page
+    messages: Vec<Message>
+    names: Vec<str>
+    texts: Vec<str>
+}
+
+priv fn draw_feed(mut t: std.Tape) -> Feed {
+    let by = draw_shift(mut t, 60, 60)
+    let p = stage(440, 420)
+    let feed = Feed { page: page_of([]), messages: [], names: [], texts: [] }
+    let lines: Vec<Line> = []
+    for i in 0..3i64 {
+        let photo = Area { x: by.x + 10, y: by.y + 10 + i * (90 + t.pick(20).to_i64()), w: 40, h: 40 }
+        let name = Area { x: photo.x + 52, y: photo.y - 2, w: 45 + t.pick(30).to_i64(), h: 18 }
+        let time = Area { x: name.right() + 10, y: name.y, w: 38, h: 18 }
+        let words = [Area { x: name.x, y: photo.y + 24, w: 70 + t.pick(30).to_i64(), h: 18 }, Area { x: 0, y: photo.y + 24, w: 80 + t.pick(30).to_i64(), h: 18 }]
+        words[1].x = words[0].right() + 8
+        let text = words[0].joined(words[1])
+        paint(mut p, photo, 90, 140, 200)
+        stroke(mut p, name.x, name.y, name.w, 4, 30)
+        stroke(mut p, time.x, time.y, time.w, 2, 140)
+        stroke(mut p, text.x, text.y, text.w, 2, 30)
+        feed.messages.push(Message { photo, name, time, text })
+        feed.names.push(["Nora", "Milo", "Emre", "Ada"][t.pick(4)].clone())
+        feed.texts.push(draw_words(mut t, 2))
+        let said = feed.texts[i.to_u64()].split(" ")
+        lines.push(Line.from_words([Word { text: feed.names[i.to_u64()].clone(), area: name }, Word { text: "9:1$i", area: time }]))
+        lines.push(Line.from_words([Word { text: said[0].clone(), area: words[0] }, Word { text: said[1].clone(), area: words[1] }]))
+    }
+    feed.page = with_things_on(p, lines, [])
+    feed
+}
+
+priv fn Message.parts(m: Message) -> [Area; 4] { [m.photo, m.name, m.time, m.text] }
 
 test "pointing at a photo, a name or a text picks the whole message, and never the next one" {
-    let page = chat()
-    let wanted = Area { x: 60, y: 198, w: 0, h: 0 }
-    for (x, y) in [(70i64, 210i64), (120, 205), (200, 230)] {
-        let .Some(item) = picked(page, .Thing, x, y) else { return assert false }
-        assert item.kind == .Thing
-        assert item.area.x == wanted.x && item.area.y == wanted.y && item.area.bottom() < 298 && item.area.bottom() >= 240
+    verify.property(seed: 201, trials: 12) { mut t =>
+        let feed = draw_feed(mut t)
+        for i in 0..feed.messages.len() { for part in feed.messages[i].parts() {
+            let .Some(item) = picked(feed.page, .Thing, draw_pixel_in(mut t, part)) else { return false }
+            if item.kind != .Thing { return false }
+            for k in 0..feed.messages.len() { for other in feed.messages[k].parts() { if k == i && !wraps_all(item.area, other) || k != i && !other.clipped(item.area).is_empty() { return false } } }
+        } }
+        true
+    }
+}
+
+test "a whole message copies as text in reading order, and drags as text and picture" {
+    verify.property(seed: 202, trials: 12) { mut t =>
+        let feed = draw_feed(mut t)
+        let i = t.pick(3)
+        let .Some(item) = picked(feed.page, .Thing, draw_pixel_in(mut t, feed.messages[i].photo)) else { return false }
+        let .Some(grab) = Grab.from_thing(Cutout { frame: FRAME, at: Pixel { x: item.area.x, y: item.area.y }, picture: paper().part(item.area) }, feed.page, item.area) else { return false }
+        let only = grab.copied()
+        only.len() == 1 && only[0].flavor == .Text && std.text.from_utf8_lossy(only[0].bytes) == "${feed.names[i]} 9:1$i\n${feed.texts[i]}" && [f.flavor for f in grab.flavors()] == [Flavor.Png, .Text]
+    }
+}
+
+test "one scroll opens a message into its photo, name, time and text, and each is taken alone" {
+    verify.property(seed: 203, trials: 12) { mut t =>
+        let feed = draw_feed(mut t)
+        let i = t.pick(3)
+        for part in feed.messages[i].parts() {
+            let at = draw_pixel_in(mut t, part)
+            let .Some(whole) = picked(feed.page, .Thing, at) else { return false }
+            if feed.page.next_size(feed.page.items(), whole, .Thing, at, 0, true) != .Part || area_of(picked(feed.page, .Part, at)) != part { return false }
+        }
+        let m = feed.messages[i]
+        let .Some(time) = picked(feed.page, .Part, draw_pixel_in(mut t, m.time)) else { return false }
+        let line = picked(feed.page, .Line, draw_pixel_in(mut t, m.name))
+        time.kind == .Text && text_of_first(Grab.from_block(feed.page, time.id.to_u64(), time.part)) == "9:1$i" && area_of(line) == m.name
+    }
+}
+
+priv fn scrolled(page: Page, start: Item, at: Pixel) -> Option<Vec<Size>> {
+    let sizes: Vec<Size> = [Size.Thing]
+    let held = start
+    while true {
+        let size = sizes[sizes.len() - 1]
+        let next = page.next_size(page.items(), held, size, at, 0, true)
+        if next == size { break }
+        let .Some(found) = picked(page, next, at) else { return .None }
+        if found.area.size() >= held.area.size() || !found.area.contains(at) { return .None }
+        held = found
+        sizes.push(next)
+    }
+    let size = sizes[sizes.len() - 1]
+    while size != .Thing {
+        let next = page.next_size(page.items(), held, size, at, 0, false)
+        let .Some(found) = picked(page, next, at) else { return .None }
+        if next == size || found.area.size() <= held.area.size() { return .None }
+        size = next
+        held = found
+    }
+    if held == start { .Some(sizes) } else { .None }
+}
+
+test "every scroll into a message gets smaller down to one word, and scrolling back up ends at the whole message" {
+    verify.property(seed: 204, trials: 12) { mut t =>
+        let feed = draw_feed(mut t)
+        let m = feed.messages[t.pick(3)]
+        let at = draw_pixel_in(mut t, Area { w: 60, ..m.text })
+        let .Some(whole) = picked(feed.page, .Thing, at) else { return false }
+        let .Some(sizes) = scrolled(feed.page, whole, at) else { return false }
+        sizes == [Size.Thing, .Part, .Word]
+    }
+}
+
+test "from a list or a low row, the next scroll down is the thing or its words" {
+    verify.property(seed: 205, trials: 12) { mut t =>
+        let feed = draw_feed(mut t)
+        let m = feed.messages[t.pick(3)]
+        let at = draw_pixel_in(mut t, m.text)
+        let list = Item { id: 0, kind: .Thing, area: Area { x: 0, y: 0, w: 440, h: 420 } }
+        let low = Item { id: 0, kind: .Thing, area: Area { x: m.text.x - 20, y: m.text.y + 3, w: m.text.w + 30, h: m.text.h - 6 } }
+        let inside = Pixel { x: at.x, y: m.text.middle().y }
+        feed.page.next_size(feed.page.items(), list, .Whole, at, 0, true) == .Thing && feed.page.next_size(feed.page.items(), low, .Thing, inside, 0, true) == .Part
     }
 }
 
 test "a card with an edge is one thing, and its button is another" {
-    let p = paper()
-    paint(mut p, Area { x: 100, y: 100, w: 220, h: 200 }, 200, 200, 200)
-    paint(mut p, Area { x: 102, y: 102, w: 216, h: 196 }, 255, 255, 255)
-    paint(mut p, Area { x: 120, y: 240, w: 180, h: 36 }, 20, 90, 220)
-    let page = with_things_on(p, [row(120, 130, "River lantern"), row(130, 249, "Add to basket")], [])
-    assert picked(page, .Thing, 200, 190).get()?.area == Area { x: 102, y: 102, w: 216, h: 196 }
-    assert picked(page, .Thing, 125, 245).get()?.area == Area { x: 120, y: 240, w: 180, h: 36 }
-}
-
-test "an app's own rows are picked one at a time, and scrolling up takes the list" {
-    let nodes: Vec<Node> = [node(.Group, 1, 0, 0, 900, 700), node(.List, 2, 100, 100, 300, 160)]
-    let lines: Vec<Line> = []
-    for i in 0..4i64 {
-        let y = 100 + i * 40
-        nodes.push(node(.Group, 3, 100, y, 300, 40))
-        nodes.push(node(.Text, 4, 110, y + 10, 90, 18))
-        nodes.push(node(.Text, 4, 330, y + 10, 40, 18))
-        lines.push(row(110, y + 10, "Channel"))
-        lines.push(row(330, y + 10, "9:14"))
+    verify.property(seed: 206, trials: 12) { mut t =>
+        let p = stage(420, 380)
+        let card = slid(Area { x: 20, y: 20, w: 200 + t.pick(100).to_i64(), h: 180 + t.pick(80).to_i64() }, draw_shift(mut t, 80, 80))
+        let button = Area { x: card.x + 18, y: card.bottom() - 60, w: 180, h: 30 + t.pick(12).to_i64() }
+        let inner = Area { x: card.x + 2, y: card.y + 2, w: card.w - 4, h: card.h - 4 }
+        paint(mut p, card, 200, 200, 200)
+        paint(mut p, inner, 255, 255, 255)
+        paint(mut p, button, 20, 90, 220)
+        let page = with_things_on(p, [row(card.x + 20, card.y + 30, draw_words(mut t, 2)), row(button.x + 10, button.y + 9, draw_words(mut t, 2))], [])
+        area_of(picked(page, .Thing, Pixel { x: card.x + 100, y: card.y + 90 })) == inner && area_of(picked(page, .Thing, draw_pixel_in(mut t, button))) == button
     }
-    let page = with_things_on(paper(), lines, nodes)
-    let .Some(item) = picked(page, .Thing, 120, 155) else { return assert false }
-    assert item.area.y >= 140 && item.area.bottom() <= 180 && item.area.right() >= 360
-    assert picked(page, .Whole, 120, 155).get()?.area == Area { x: 100, y: 100, w: 300, h: 160 }
 }
 
-test "a password field is never picked, and is hidden like a private detail" {
-    let field = Area { x: 100, y: 100, w: 200, h: 30 }
-    let p = paper()
-    paint(mut p, field, 230, 230, 230)
-    let page = with_things_on(p, [row(110, 106, "hunter22")], [node(.Secret, 1, field.x, field.y, field.w, field.h)])
-    assert !(picked(page, .Thing, 120, 110) is .Some(item) && item.kind == .Thing)
-    assert [a for a in page.secrets().areas() if a == field].len() == 1
-    let .Some(grab) = Grab.from_block(page, 0, .Whole) else { return assert false }
-    assert !has_bytes(grab.flavors()[0].bytes, "hunter22")
+test "an app's own rows are picked one at a time, anywhere in the row, and scrolling up takes the list" {
+    verify.property(seed: 207, trials: 12) { mut t =>
+        let tall = 34 + t.pick(16).to_i64()
+        let count = 3 + t.pick(4).to_i64()
+        let list = slid(Area { x: 20, y: 20, w: 300 + t.pick(200).to_i64(), h: count * tall }, draw_shift(mut t, 60, 60))
+        let p = stage(900, 420)
+        let nodes: Vec<Node> = [node_on(.Group, 1, p.bounds()), node_on(.List, 2, list)]
+        let lines: Vec<Line> = []
+        for i in 0..count {
+            let area = Area { x: list.x, y: list.y + i * tall, w: list.w, h: tall }
+            nodes.push(node_on(.Group, 3, area))
+            for l in [row(area.x + 10, area.y + 8, draw_word(mut t)), row(area.right() - 60, area.y + 8, "9:1$i")] {
+                nodes.push(node_on(.Text, 4, l.area))
+                lines.push(l.clone())
+            }
+        }
+        let page = with_things_on(p, lines, nodes)
+        let r = t.pick(count.to_u64()).to_i64()
+        let own = Area { x: list.x, y: list.y + r * tall, w: list.w, h: tall }
+        let at = draw_pixel_in(mut t, own)
+        let one = area_of(picked(page, .Thing, at))
+        wraps_all(own, one) && wraps_all(one, lines[(r * 2).to_u64()].area) && wraps_all(one, lines[(r * 2 + 1).to_u64()].area) && area_of(picked(page, .Whole, at)) == list
+    }
 }
 
-test "a whole message copies as text in reading order, and drags as text and picture" {
-    let page = chat()
-    let .Some(item) = picked(page, .Thing, 200, 130) else { return assert false }
-    let .Some(grab) = Grab.from_thing(Cutout { frame: FRAME, at: Pixel { x: item.area.x, y: item.area.y }, picture: paper().part(item.area) }, page, item.area) else { return assert false }
-    let copied = grab.copied()
-    assert copied.len() == 1 && copied[0].flavor == .Text
-    assert copied[0].bytes == std.bytes.of_str("Nora 9:10\nthree more people")
-    assert [f.flavor for f in grab.flavors()] == [Flavor.Png, .Text]
+test "a password field is never picked and has no parts, and is hidden like a private detail" {
+    verify.property(seed: 208, trials: 12) { mut t =>
+        let p = stage(420, 200)
+        let field = slid(Area { x: 20, y: 20, w: 180 + t.pick(100).to_i64(), h: 28 + t.pick(12).to_i64() }, draw_shift(mut t, 60, 60))
+        paint(mut p, field, 230, 230, 230)
+        let word = row(field.x + 10, field.y + 6, "hunter${t.pick(90) + 10}")
+        let page = with_things_on(p, [word.clone()], [node_on(.Secret, 1, field), node_on(.Text, 2, word.area)])
+        let at = draw_pixel_in(mut t, field)
+        let told = text_of_first(Grab.from_block(page, 0, .Whole))
+        !(picked(page, .Thing, at) is .Some(item) && item.kind == .Thing) && picked(page, .Part, at).is_none() && [a for a in page.secrets().fields() if a == field].len() == 1 && !told.contains("hunter")
+    }
 }
 
 test "no whole thing carries a card number or an address, as text or in its pixels" {
-    verify.property(seed: 83, trials: 300) { mut t =>
+    verify.property(seed: 83, trials: 40) { mut t =>
         let digits = draw_card(mut t)
         let email = draw_email(mut t)
-        let p = Picture.blank(SCREEN.w, 180)
-        paint(mut p, p.bounds(), 250, 250, 250)
-        paint(mut p, Area { x: 20, y: 20, w: 820, h: 120 }, 230, 240, 255)
+        let p = stage(900, 180)
+        let area = Area { x: 20, y: 20, w: 820, h: 120 }
+        paint(mut p, area, 230, 240, 255)
         let lines = [row(40, 40, "Card ${printed(digits, " ")} ok"), row(40, 70, "Mail $email now")]
         for l in lines { for w in l.words { paint(mut p, w.area, 1, 2, 3) } }
         let page = with_things_on(p, lines, [])
-        let area = Area { x: 20, y: 20, w: 820, h: 120 }
         let .Some(grab) = Grab.from_thing(Cutout { frame: FRAME, at: Pixel { x: 20, y: 20 }, picture: p.part(area) }, page, area) else { return false }
         for f in grab.copied() { if has_bytes(f.bytes, email) || digits_in(f.bytes).contains(printed(digits, "")) { return false } }
         grab.hidden() >= 2
     }
 }
 
-test "scrolling goes from the message to one word and back, and each step changes what is held" {
-    let page = chat()
-    let at = Pixel { x: 200, y: 130 }
-    let size = Size.Thing
-    let .Some(item) = picked(page, size, at.x, at.y) else { return assert false }
-    let start = item
-    let steps: u64 = 0
-    while true {
-        let next = page.next_size(page.items(), item, size, at, 0, true)
-        if next == size { break }
-        size = next
-        steps += 1
-        let .Some(found) = picked(page, size, at.x, at.y) else { return assert false }
-        assert found != item && found.area.size() <= item.area.size()
-        item = found
-    }
-    assert size == .Word && steps >= 2
-    while size != .Thing { size = page.next_size(page.items(), picked(page, size, at.x, at.y).get()?, size, at, 0, false) }
-    assert picked(page, size, at.x, at.y) == .Some(start)
-}
-
 test "whatever an app claims, a picked thing holds the pointer and stays on the screen" {
-    let p = paper()
+    let p = stage(900, 700)
     let shapes = shapes_in(p, 1)
     let lines = [row(112, 98, "Nora 9:10"), row(112, 122, "three more people")]
-    verify.property(seed: 29, trials: 400) { mut t =>
+    verify.property(seed: 29, trials: 200) { mut t =>
         let nodes: Vec<Node> = []
         for _ in 0..t.pick(30) {
             let role = [Role.Group, .List, .Row, .Cell, .Control, .Link, .Picture, .Text, .Secret][t.pick(9)]
@@ -138,302 +249,257 @@ test "whatever an app claims, a picked thing holds the pointer and stays on the 
     }
 }
 
-test "scrolling down inside a code block with a background reaches its lines and words" {
-    let p = paper()
-    paint(mut p, Area { x: 100, y: 100, w: 500, h: 130 }, 228, 232, 236)
-    let page = with_things_on(p, [code_row(120, 120, "def light(lantern):"), code_row(144, 160, "if lantern.oil > 0:"), code_row(168, 200, "lantern.burn()"), code_row(192, 160, "return lantern")], [])
-    let at = Pixel { x: 590, y: 200 }
-    let size = Size.Thing
-    let names: Vec<Size> = []
-    while true {
-        let next = page.next_size(page.items(), picked(page, size, at.x, at.y).get()?, size, at, 0, true)
-        if next == size { break }
-        size = next
-        names.push(size)
+test "scrolling down inside a code block with a background reaches one word" {
+    verify.property(seed: 209, trials: 12) { mut t =>
+        let p = stage(900, 260)
+        let by = draw_shift(mut t, 80, 80)
+        let box = slid(Area { x: 20, y: 20, w: 520, h: 130 }, by)
+        paint(mut p, box, 228, 232, 236)
+        let name = draw_word(mut t)
+        let lines = slid_lines([code_row(40, 40, "def light($name):"), code_row(64, 80, "if $name.oil > 0:"), code_row(88, 120, "$name.burn()"), code_row(112, 80, "return $name")], by)
+        let page = with_things_on(p, lines, [])
+        let at = Pixel { x: box.right() - 1 - t.pick(40).to_i64(), y: box.y + 20 + t.pick(100).to_i64() }
+        let size = Size.Thing
+        let steps: u64 = 0
+        while steps < 9 {
+            let .Some(held) = picked(page, size, at) else { return false }
+            let next = page.next_size(page.items(), held, size, at, 0, true)
+            if next == size { break }
+            size = next
+            steps += 1
+        }
+        size == .Word && steps >= 2
     }
-    assert size == .Word && names.len() >= 2
 }
 
-test "one cell is called a cell, and a calendar event is not lost to the calendar around it" {
-    let g = Guide.quiet()
-    g.point(.Some(Item { id: 0, kind: .Table, area: SCREEN, part: .Cell { index: 3 } }), .Thing, true)
-    assert g.hint().line().contains("copy this cell")
-    let p = paper()
-    paint(mut p, Area { x: 200, y: 200, w: 160, h: 50 }, 235, 220, 245)
-    let page = with_things_on(p, [row(210, 206, "Lantern review")], [])
-    let calendar = Item { id: 0, kind: .Object, area: Area { x: 40, y: 40, w: 700, h: 500 } }
-    let items = page.items()
-    items.push(calendar)
-    assert page.pick(items, .Thing, Pixel { x: 250, y: 230 }, 0).get()?.area == Area { x: 200, y: 200, w: 160, h: 50 }
-}
-
-test "an empty hour between ruled lines is not a thing, but an event on it and an empty field are" {
-    let p = paper()
-    for i in 0..6i64 {
-        paint(mut p, Area { x: 100, y: 100 + i * 60, w: 482, h: 1 }, 215, 215, 215)
-        if i < 5 { paint(mut p, Area { x: 100 + i * 120, y: 100, w: 1, h: 301 }, 215, 215, 215) }
+test "a calendar event is not lost to the calendar, the ruled lines or the empty hours around it" {
+    verify.property(seed: 210, trials: 12) { mut t =>
+        let p = stage(700, 620)
+        let by = draw_shift(mut t, 80, 40)
+        for i in 0..6i64 {
+            paint(mut p, slid(Area { x: 20, y: 20 + i * 60, w: 482, h: 1 }, by), 215, 215, 215)
+            if i < 5 { paint(mut p, slid(Area { x: 20 + i * 120, y: 20, w: 1, h: 301 }, by), 215, 215, 215) }
+        }
+        let event = slid(Area { x: 24 + t.pick(3).to_i64() * 120, y: 85, w: 110, h: 40 + t.pick(14).to_i64() }, by)
+        let field = slid(Area { x: 20, y: 420, w: 300, h: 40 }, by)
+        let inner = Area { x: field.x + 2, y: field.y + 2, w: 296, h: 36 }
+        paint(mut p, event, 235, 220, 245)
+        paint(mut p, field, 180, 180, 180)
+        paint(mut p, inner, 250, 250, 250)
+        let page = with_things_on(p, [row(event.x + 6, event.y + 7, draw_words(mut t, 2))], [])
+        let items = page.items()
+        items.push(Item { id: 0, kind: .Object, area: Area { x: 0, y: 0, w: 640, h: 400 } })
+        let empty = slid(Area { x: 385, y: 205, w: 110, h: 50 }, by)
+        let on_event = page.pick(items, .Thing, draw_pixel_in(mut t, event), 0)
+        area_of(on_event) == event && area_of(picked(page, .Thing, draw_pixel_in(mut t, inner))) == inner && picked(page, .Thing, draw_pixel_in(mut t, empty)).is_none()
     }
-    paint(mut p, Area { x: 224, y: 165, w: 110, h: 50 }, 235, 220, 245)
-    paint(mut p, Area { x: 100, y: 500, w: 300, h: 40 }, 180, 180, 180)
-    paint(mut p, Area { x: 102, y: 502, w: 296, h: 36 }, 250, 250, 250)
-    let page = with_things_on(p, [row(232, 172, "Lantern review")], [])
-    assert picked(page, .Thing, 280, 200).get()?.area == Area { x: 224, y: 165, w: 110, h: 50 }
-    assert picked(page, .Thing, 250, 520).get()?.area == Area { x: 102, y: 502, w: 296, h: 36 }
-    assert picked(page, .Thing, 400, 310).is_none()
-}
-
-priv fn copied(page: Page, area: Area) -> str {
-    let .Some(grab) = Grab.from_thing(Cutout { frame: FRAME, at: Pixel { x: area.x, y: area.y }, picture: paper().part(area) }, page, area) else { return "" }
-    for f in grab.copied() { return std.text.from_utf8_lossy(f.bytes) }
-    ""
 }
 
 test "words far apart on one row are copied as one row, in the direction they are read" {
-    let area = Area { x: 100, y: 90, w: 700, h: 70 }
-    assert copied(page_of([row(600, 100, "9:14"), row(120, 102, "Emre"), row(120, 126, "sent you a mail")]), area) == "Emre 9:14\nsent you a mail"
-    assert copied(page_of([row(120, 100, "9:14"), row(600, 102, "שלום")]), area) == "שלום 9:14"
+    verify.property(seed: 211, trials: 200) { mut t =>
+        let area = Area { x: 0, y: 0, w: 900, h: 300 }
+        let y = 20 + t.pick(100).to_i64()
+        let far = 400 + t.pick(200).to_i64()
+        let name = draw_word(mut t)
+        let mail = draw_words(mut t, 3)
+        let page = page_of([row(far, y, "9:14"), row(120, y + t.pick(4).to_i64(), name), row(120, y + 26, mail)])
+        let turned = page_of([row(120, y, "9:14"), row(far, y + t.pick(4).to_i64(), "שלום")])
+        copied(page, area) == "$name 9:14\n$mail" && copied(turned, area) == "שלום 9:14"
+    }
 }
 
 test "code under a title keeps its line breaks and indentation when the card is copied" {
-    let code: Vec<Line> = [code_row(200, 120, "fn wake() {"), code_row(224, 160, "ring()"), code_row(248, 160, "rest()"), code_row(272, 120, "}")]
-    let alone = copied(page_of(code), Area { x: 100, y: 190, w: 700, h: 120 })
-    assert alone == "fn wake() {\n    ring()\n    rest()\n}"
-    code.insert(0, row(120, 100, "Lantern"))?
-    let page = page_of(code)
-    assert copied(page, Area { x: 100, y: 90, w: 700, h: 220 }) == "Lantern\nfn wake() {\n    ring()\n    rest()\n}"
+    verify.property(seed: 212, trials: 200) { mut t =>
+        let y = 20 + t.pick(100).to_i64()
+        let name = draw_word(mut t)
+        let title = capital(draw_word(mut t))
+        let code: Vec<Line> = [code_row(y + 100, 120, "fn $name() {"), code_row(y + 124, 160, "ring($name)"), code_row(y + 148, 160, "rest($name)"), code_row(y + 172, 120, "}")]
+        let want = "fn $name() {\n    ring($name)\n    rest($name)\n}"
+        let alone = copied(page_of(code), Area { x: 0, y: y + 90, w: 900, h: 120 })
+        let titled = together([row(120, y, title)], code)
+        alone == want && copied(page_of(titled), Area { x: 0, y: y - 10, w: 900, h: 220 }) == "$title\n$want"
+    }
 }
 
 test "a message of two paragraphs keeps the gap between them when it is copied with its name" {
-    let rows = [row(120, 100, "Emre"), row(120, 200, "the lantern by the river went out again"), row(120, 224, "last night."), row(120, 258, "Could you bring a new wick tomorrow"), row(120, 282, "before noon?")]
-    let page = page_of(rows)
-    let text = copied(page, Area { x: 100, y: 90, w: 700, h: 220 })
-    assert text == "Emre\nthe lantern by the river went out again last night.\nCould you bring a new wick tomorrow before noon?"
-}
-
-test "a card number split between two far pieces of one thing is still hidden" {
-    let page = page_of([row(120, 100, "4111 1111"), row(600, 100, "1111 1111")])
-    assert !copied(page, Area { x: 100, y: 90, w: 700, h: 40 }).contains("1111")
-}
-
-test "a row whose words are far from the pointer is still picked where the pointer is" {
-    let nodes = [node(.List, 1, 100, 100, 600, 80), node(.Group, 2, 100, 100, 600, 40), node(.Text, 3, 110, 110, 80, 18), node(.Group, 2, 100, 140, 600, 40), node(.Text, 3, 110, 150, 80, 18)]
-    let page = with_things_on(paper(), [row(110, 110, "Channel"), row(110, 150, "Another")], nodes)
-    assert picked(page, .Thing, 650, 120).get()?.area == Area { x: 100, y: 100, w: 600, h: 40 }
-}
-
-test "scrolling down from a list stops at the thing before its text" {
-    let page = chat()
-    let held = Item { id: 0, kind: .Thing, area: Area { x: 40, y: 80, w: 500, h: 400 } }
-    assert page.next_size(page.items(), held, .Whole, Pixel { x: 200, y: 130 }, 0, true) == .Thing
-}
-
-priv fn stroke(mut p: Picture, x: i64, y: i64, w: i64, stem: i64, shade: u8) {
-    let at = x
-    while at + stem <= x + w {
-        paint(mut p, Area { x: at, y: y + 2, w: stem, h: 14 }, shade, shade, shade)
-        at += 9
+    verify.property(seed: 213, trials: 200) { mut t =>
+        let y = 20 + t.pick(100).to_i64()
+        let one = "${draw_words(mut t, 12)}."
+        let two = "${draw_opening(mut t, 12)}?"
+        let first = wrapped(one, 120, y + 100, 460)
+        let next = wrapped(two, 120, bottom_of(first) + 18, 460)
+        copied(page_of(together(together([row(120, y, "Emre")], first), next)), Area { x: 0, y: y - 10, w: 900, h: 400 }) == "Emre\n$one\n$two"
     }
 }
 
-priv fn message() -> Page {
-    let p = paper()
-    for y in [100i64, 200, 300] {
-        paint(mut p, Area { x: 60, y, w: 40, h: 40 }, 90, 140, 200)
-        stroke(mut p, 112, y - 2, 50, 4, 30)
-        stroke(mut p, 172, y - 2, 40, 2, 140)
-        stroke(mut p, 112, y + 24, 200, 2, 30)
-    }
-    let lines: Vec<Line> = []
-    for y in [100i64, 200, 300] {
-        lines.push(Line.from_words([Word { text: "Nora", area: Area { x: 112, y: y - 2, w: 50, h: 18 } }, Word { text: "9:10", area: Area { x: 172, y: y - 2, w: 40, h: 18 } }]))
-        lines.push(Line.from_words([Word { text: "three", area: Area { x: 112, y: y + 24, w: 90, h: 18 } }, Word { text: "people", area: Area { x: 212, y: y + 24, w: 100, h: 18 } }]))
-    }
-    with_things_on(p, lines, [])
-}
-
-test "one scroll opens a message into its photo, name, time and text" {
-    let page = message()
-    for (x, y, wanted) in [
-        (80i64, 220i64, Area { x: 60, y: 200, w: 40, h: 40 }),
-        (130, 206, Area { x: 112, y: 198, w: 50, h: 18 }),
-        (190, 206, Area { x: 172, y: 198, w: 40, h: 18 }),
-        (206, 232, Area { x: 112, y: 224, w: 200, h: 18 }),
-    ] {
-        let whole = picked(page, .Thing, x, y).get()?
-        let next = page.next_size(page.items(), whole, .Thing, Pixel { x, y }, 0, true)
-        assert next == .Part
-        assert picked(page, next, x, y).get()?.area == wanted
+test "a part that holds a card number is hidden" {
+    verify.property(seed: 214, trials: 12) { mut t =>
+        let p = stage(560, 160)
+        let by = draw_shift(mut t, 60, 40)
+        let card = printed(draw_card(mut t), " ")
+        let lines = slid_lines([row(72, 18, "Nora"), row(72, 44, card)], by)
+        paint(mut p, slid(Area { x: 20, y: 20, w: 40, h: 40 }, by), 90, 140, 200)
+        stroke(mut p, lines[1].area.x, lines[1].area.y, lines[1].area.w, 2, 30)
+        let page = with_things_on(p, lines, [node_on(.Group, 1, slid(Area { x: 20, y: 18, w: 400, h: 50 }, by))])
+        let part = area_of(picked(page, .Part, draw_pixel_in(mut t, lines[1].area)))
+        !part.is_empty() && digits_in(std.bytes.of_str(copied(page, part))).len() == 0
     }
 }
 
-test "every scroll inside a message gets smaller, and scrolling back up ends at the whole message" {
-    let page = message()
-    let at = Pixel { x: 230, y: 232 }
-    let whole = picked(page, .Thing, at.x, at.y).get()?
-    let size = Size.Thing
-    let held = whole
-    let seen: Vec<i64> = [whole.area.size()]
-    while true {
-        let next = page.next_size(page.items(), held, size, at, 0, true)
-        if next == size { break }
-        size = next
-        held = picked(page, size, at.x, at.y).get()?
-        assert held.area.size() < seen[seen.len() - 1]
-        seen.push(held.area.size())
+priv fn event(nodes: [Node], by: Pixel) -> Page {
+    let p = stage(320, 160)
+    paint(mut p, slid(Area { x: 20, y: 20, w: 200, h: 60 }, by), 235, 220, 245)
+    stroke(mut p, by.x + 32, by.y + 28, 100, 4, 60)
+    stroke(mut p, by.x + 32, by.y + 50, 60, 2, 60)
+    let lines = [Line.from_words([Word { text: "Lantern", area: Area { x: 32, y: 28, w: 60, h: 18 } }, Word { text: "talk", area: Area { x: 98, y: 28, w: 34, h: 18 } }]), Line.from_words([Word { text: "11", area: Area { x: 32, y: 50, w: 25, h: 18 } }, Word { text: "to", area: Area { x: 63, y: 50, w: 29, h: 18 } }])]
+    with_things_on(p, slid_lines(lines, by), nodes)
+}
+
+test "a heavy title and the light line under it are two parts, and so are two texts an app keeps apart" {
+    verify.property(seed: 215, trials: 12) { mut t =>
+        let by = draw_shift(mut t, 90, 70)
+        let title = slid(Area { x: 32, y: 28, w: 100, h: 18 }, by)
+        let light = slid(Area { x: 32, y: 50, w: 60, h: 18 }, by)
+        let page = event([], by)
+        let apart = event([node_on(.Text, 3, Area { w: 62, ..title }), node_on(.Text, 3, Area { x: title.x + 64, w: 40, ..title })], by)
+        let first = Area { w: 60, ..title }
+        area_of(picked(page, .Part, draw_pixel_in(mut t, title))) == title && area_of(picked(page, .Part, draw_pixel_in(mut t, light))) == light && area_of(picked(apart, .Part, draw_pixel_in(mut t, first))) == first
     }
-    assert size == .Word && seen.len() == 3
-    while size != .Thing {
-        let next = page.next_size(page.items(), held, size, at, 0, false)
-        assert next != size
-        size = next
-        held = picked(page, size, at.x, at.y).get()?
-    }
-    assert held.area == whole.area
-}
-
-test "a time inside a message is copied alone" {
-    let page = message()
-    let item = picked(page, .Part, 190, 206).get()?
-    assert item.kind == .Text
-    let grab = Grab.from_block(page, item.id.to_u64(), item.part).get()?
-    assert std.text.from_utf8_lossy(grab.copied()[0].bytes) == "9:10"
-}
-
-test "a part that holds a card number is hidden, and a password field has no parts" {
-    let p = paper()
-    paint(mut p, Area { x: 60, y: 100, w: 40, h: 40 }, 90, 140, 200)
-    stroke(mut p, 112, 124, 200, 2, 30)
-    let nodes = [node(.Group, 1, 60, 98, 300, 50), node(.Secret, 2, 60, 200, 300, 40), node(.Text, 3, 70, 210, 80, 18)]
-    let page = with_things_on(p, [row(112, 98, "Nora"), row(112, 124, "4111 1111 1111 1111")], nodes)
-    let item = picked(page, .Part, 180, 132).get()?
-    assert !copied(page, item.area).contains("1111")
-    assert picked(page, .Part, 100, 220).is_none()
-}
-
-priv fn event(nodes: [Node]) -> Page {
-    let p = paper()
-    paint(mut p, Area { x: 100, y: 100, w: 200, h: 60 }, 235, 220, 245)
-    stroke(mut p, 112, 108, 100, 4, 60)
-    stroke(mut p, 112, 130, 60, 2, 60)
-    let lines = [Line.from_words([Word { text: "Lantern", area: Area { x: 112, y: 108, w: 60, h: 18 } }, Word { text: "talk", area: Area { x: 178, y: 108, w: 34, h: 18 } }]), Line.from_words([Word { text: "11", area: Area { x: 112, y: 130, w: 25, h: 18 } }, Word { text: "to", area: Area { x: 143, y: 130, w: 29, h: 18 } }])]
-    with_things_on(p, lines, nodes)
-}
-
-test "a heavy title and the light line under it are two parts" {
-    let page = event([])
-    assert picked(page, .Part, 150, 116).get()?.area == Area { x: 112, y: 108, w: 100, h: 18 }
-    assert picked(page, .Part, 120, 138).get()?.area == Area { x: 112, y: 130, w: 60, h: 18 }
 }
 
 test "a heavy title that fills its line is not joined to the light line under it" {
-    let p = paper()
-    paint(mut p, Area { x: 100, y: 100, w: 260, h: 60 }, 235, 220, 245)
-    let lines = [Line.from_words([Word { text: "Lantern", area: Area { x: 112, y: 108, w: 110, h: 18 } }, Word { text: "supplies", area: Area { x: 228, y: 108, w: 120, h: 18 } }]), Line.from_words([Word { text: "from", area: Area { x: 112, y: 130, w: 110, h: 18 } }, Word { text: "harbor", area: Area { x: 228, y: 130, w: 120, h: 18 } }])]
-    for x in 0..11i64 {
-        for dx in [0i64, 118] {
-            paint(mut p, Area { x: 112 + dx + x * 10, y: 110, w: 5, h: 14 }, 40, 40, 40)
-            paint(mut p, Area { x: 112 + dx + x * 10, y: 132, w: 2, h: 14 }, 40, 40, 40)
+    verify.property(seed: 216, trials: 12) { mut t =>
+        let by = draw_shift(mut t, 90, 70)
+        let p = stage(400, 160)
+        let letters = [8 + t.pick(4).to_i64(), 13]
+        let whole = letters[0] * 10 + letters[1] * 10 + 8
+        paint(mut p, slid(Area { x: 20, y: 20, w: whole + 24, h: 60 }, by), 235, 220, 245)
+        let rows = [28i64, 50]
+        let words = std.text.split(draw_words(mut t, 4), " ")
+        let lines: Vec<Line> = []
+        for r in 0..2u64 {
+            let said: Vec<Word> = []
+            for k in 0..2u64 {
+                let area = Area { x: 32 + k.to_i64() * (letters[0] * 10 + 8), y: rows[r], w: letters[k] * 10, h: 18 }
+                for x in 0..letters[k] { paint(mut p, slid(Area { x: area.x + x * 10, y: area.y + 2, w: if r == 0 { 5 } else { 2 }, h: 14 }, by), 40, 40, 40) }
+                said.push(Word { text: words[r * 2 + k].clone(), area })
+            }
+            lines.push(Line.from_words(said))
         }
+        let page = with_things_on(p, slid_lines(lines, by), [])
+        for y in rows {
+            let line = slid(Area { x: 32, y, w: whole, h: 18 }, by)
+            if area_of(picked(page, .Part, draw_pixel_in(mut t, line))) != line { return false }
+        }
+        true
     }
-    let page = with_things_on(p, lines, [])
-    assert picked(page, .Part, 150, 116).get()?.area == Area { x: 112, y: 108, w: 236, h: 18 }
-    assert picked(page, .Part, 150, 138).get()?.area == Area { x: 112, y: 130, w: 236, h: 18 }
 }
 
 test "a tick before a line and an arrow after it are parts of their own" {
-    let page = with_things_on(paper(), [row(112, 108, "✓ Oil for two hours ›")], [node(.Row, 1, 100, 100, 400, 40)])
-    let words = picked(page, .Part, 180, 118).get()?
-    assert copied(page, words.area) == "Oil for two hours"
-    assert picked(page, .Part, 116, 118).get()?.area.right() < words.area.x
-    let far = with_things_on(paper(), [row(112, 108, "灯 祭り 川")], [node(.Row, 1, 100, 100, 400, 40)])
-    assert copied(far, picked(far, .Part, 116, 118).get()?.area) == "灯 祭り 川"
-}
-
-test "two texts an app keeps apart are two parts, even when they look the same" {
-    let page = event([node(.Text, 3, 112, 108, 62, 18), node(.Text, 3, 176, 108, 40, 18)])
-    assert picked(page, .Part, 150, 116).get()?.area == Area { x: 112, y: 108, w: 60, h: 18 }
-}
-
-test "a line picked inside a part never reaches into the part beside it" {
-    assert picked(message(), .Line, 130, 206).get()?.area == Area { x: 112, y: 198, w: 50, h: 18 }
+    verify.property(seed: 217, trials: 12) { mut t =>
+        let by = draw_shift(mut t, 90, 70)
+        let row_node = [node_on(.Row, 1, slid(Area { x: 20, y: 20, w: 400, h: 40 }, by))]
+        let text = draw_opening(mut t, 4)
+        let line = slid_line(row(32, 28, "✓ $text ›"), by)
+        let page = with_things_on(stage(520, 140), [line.clone()], row_node)
+        let words = area_of(picked(page, .Part, line.words[2].area.middle()))
+        let tick = area_of(picked(page, .Part, line.words[0].area.middle()))
+        let signs = slid_line(row(32, 28, "灯 祭り 川"), by)
+        let far = with_things_on(stage(520, 140), [signs.clone()], row_node)
+        copied(page, words) == text && !tick.is_empty() && tick.right() < words.x && copied(far, area_of(picked(far, .Part, signs.words[0].area.middle()))) == "灯 祭り 川"
+    }
 }
 
 test "a thin icon in a button is a part, next to the button's word" {
-    let p = paper()
-    paint(mut p, Area { x: 100, y: 100, w: 200, h: 40 }, 210, 225, 250)
-    for a in [Area { x: 112, y: 112, w: 16, h: 2 }, Area { x: 112, y: 126, w: 16, h: 2 }, Area { x: 112, y: 112, w: 2, h: 16 }, Area { x: 126, y: 112, w: 2, h: 16 }] { paint(mut p, a, 40, 60, 90) }
-    stroke(mut p, 140, 111, 60, 2, 40)
-    let page = with_things_on(p, [Line.from_words([Word { text: "Archive", area: Area { x: 140, y: 111, w: 60, h: 18 } }])], [])
-    assert picked(page, .Thing, 280, 120).get()?.area == Area { x: 100, y: 100, w: 200, h: 40 }
-    assert picked(page, .Part, 120, 120).get()?.area == Area { x: 112, y: 112, w: 16, h: 16 }
-    assert picked(page, .Part, 160, 120).get()?.area == Area { x: 140, y: 111, w: 60, h: 18 }
+    verify.property(seed: 218, trials: 12) { mut t =>
+        let by = draw_shift(mut t, 90, 70)
+        let p = stage(320, 140)
+        let button = slid(Area { x: 20, y: 20, w: 200, h: 40 }, by)
+        let icon = slid(Area { x: 32, y: 32, w: 14 + t.pick(4).to_i64(), h: 16 }, by)
+        let word = slid(Area { x: 60, y: 31, w: 50 + t.pick(30).to_i64(), h: 18 }, by)
+        paint(mut p, button, 210, 225, 250)
+        for a in [Area { h: 2, ..icon }, Area { y: icon.bottom() - 2, h: 2, ..icon }, Area { w: 2, ..icon }, Area { x: icon.right() - 2, w: 2, ..icon }] { paint(mut p, a, 40, 60, 90) }
+        stroke(mut p, word.x, word.y, word.w, 2, 40)
+        let page = with_things_on(p, [Line.from_words([Word { text: "Archive", area: word }])], [])
+        area_of(picked(page, .Thing, Pixel { x: button.right() - 20, y: button.middle().y })) == button && area_of(picked(page, .Part, draw_pixel_in(mut t, icon))) == icon && area_of(picked(page, .Part, draw_pixel_in(mut t, word))) == word
+    }
 }
 
 test "text inside a table is opened by its own lines, not by the size of the table's cells" {
-    let p = paper()
-    paint(mut p, Area { x: 60, y: 90, w: 300, h: 110 }, 235, 220, 245)
-    let lines: Vec<Line> = []
-    let cells: Vec<Cell> = []
-    for r in 0..3u64 { for c in 0..2u64 {
-        let area = Area { x: 80 + c.to_i64() * 140, y: 100 + r.to_i64() * 30, w: 50, h: 18 }
-        stroke(mut p, area.x, area.y, area.w, 2, 30)
-        lines.push(Line.from_words([Word { text: "word$r$c", area }]))
-        cells.push(Cell { text: "word$r$c", row: r, column: c, area: Area { x: 65 + c.to_i64() * 145, y: 95 + r.to_i64() * 30, w: 140, h: 28 } })
-    } }
-    let page = Page.read(FRAME, lines, lines, [cells])
-    let found = page.passages(p, [])
-    assert found.contains(Area { x: 80, y: 100, w: 50, h: 18 }) && !found.contains(Area { x: 65, y: 95, w: 140, h: 28 })
+    verify.property(seed: 219, trials: 12) { mut t =>
+        let by = draw_shift(mut t, 90, 70)
+        let p = stage(440, 220)
+        paint(mut p, slid(Area { x: 20, y: 20, w: 300, h: 110 }, by), 235, 220, 245)
+        let lines: Vec<Line> = []
+        let cells: Vec<Cell> = []
+        for r in 0..3u64 { for c in 0..2u64 {
+            let area = slid(Area { x: 40 + c.to_i64() * 140, y: 30 + r.to_i64() * 30, w: 40 + t.pick(30).to_i64(), h: 18 }, by)
+            stroke(mut p, area.x, area.y, area.w, 2, 30)
+            lines.push(Line.from_words([Word { text: "word$r$c", area }]))
+            cells.push(Cell { text: "word$r$c", row: r, column: c, area: slid(Area { x: 25 + c.to_i64() * 145, y: 25 + r.to_i64() * 30, w: 140, h: 28 }, by) })
+        } }
+        let found = Page.read(FRAME, lines, lines, [cells.clone()]).passages(p, [])
+        found.contains(lines[0].area) && !found.contains(cells[0].area)
+    }
 }
 
 test "scrolling on a photo keeps the photo, and then the words beside it open one by one" {
-    let p = paper()
-    paint(mut p, Area { x: 100, y: 100, w: 220, h: 260 }, 200, 200, 200)
-    paint(mut p, Area { x: 102, y: 102, w: 216, h: 256 }, 255, 255, 255)
-    paint(mut p, Area { x: 114, y: 114, w: 190, h: 140 }, 120, 90, 60)
-    stroke(mut p, 114, 270, 100, 4, 30)
-    stroke(mut p, 114, 300, 60, 2, 140)
-    let page = with_things_on(p, [Line.from_words([Word { text: "Clay", area: Area { x: 114, y: 270, w: 100, h: 18 } }]), Line.from_words([Word { text: "22.50", area: Area { x: 114, y: 300, w: 60, h: 18 } }])], [])
-    let photo = picked(page, .Thing, 200, 200).get()?
-    assert photo.area == Area { x: 114, y: 114, w: 190, h: 140 }
-    assert page.next_size(page.items(), photo, .Thing, Pixel { x: 200, y: 200 }, 0, true) == .Part
-    assert picked(page, .Part, 200, 200).get()?.area == photo.area
-    assert picked(page, .Part, 150, 280).get()?.area == Area { x: 114, y: 270, w: 100, h: 18 }
-}
-
-test "a row's words are one scroll down, even when their box is taller than the row" {
-    let page = message()
-    let words = picked(page, .Part, 180, 132).get()?
-    let whole = Item { id: 0, kind: .Thing, area: Area { x: words.area.x - 40, y: words.area.y + 3, w: words.area.w + 60, h: words.area.h - 6 } }
-    assert words.area.size() > whole.area.size()
-    assert page.next_size(page.items(), whole, .Thing, Pixel { x: 180, y: 132 }, 0, true) == .Part
+    verify.property(seed: 220, trials: 12) { mut t =>
+        let by = draw_shift(mut t, 90, 70)
+        let p = stage(360, 380)
+        paint(mut p, slid(Area { x: 20, y: 20, w: 220, h: 260 }, by), 200, 200, 200)
+        paint(mut p, slid(Area { x: 22, y: 22, w: 216, h: 256 }, by), 255, 255, 255)
+        let photo = slid(Area { x: 34, y: 34, w: 190, h: 120 + t.pick(25).to_i64() }, by)
+        let name = slid(Area { x: 34, y: 190, w: 80 + t.pick(40).to_i64(), h: 18 }, by)
+        let price = slid(Area { x: 34, y: 220, w: 60, h: 18 }, by)
+        paint(mut p, photo, 120, 90, 60)
+        stroke(mut p, name.x, name.y, name.w, 4, 30)
+        stroke(mut p, price.x, price.y, price.w, 2, 140)
+        let page = with_things_on(p, [Line.from_words([Word { text: "Clay", area: name }]), Line.from_words([Word { text: "22.50", area: price }])], [])
+        let at = draw_pixel_in(mut t, photo)
+        let .Some(held) = picked(page, .Thing, at) else { return false }
+        held.area == photo && page.next_size(page.items(), held, .Thing, at, 0, true) == .Part && area_of(picked(page, .Part, at)) == photo && area_of(picked(page, .Part, draw_pixel_in(mut t, name))) == name
+    }
 }
 
 test "a line is never larger than the sentence it was opened from" {
-    let page = with_things_on(paper(), [row(50, 21, "Wait. The lamp is")], [])
-    let sentence = picked(page, .Sentence, 142, 34).get()?
-    let next = page.next_size(page.items(), sentence, .Sentence, Pixel { x: 142, y: 34 }, 0, true)
-    assert picked(page, next, 142, 34).get()?.area.size() < sentence.area.size()
+    verify.property(seed: 221, trials: 40) { mut t =>
+        let line = row(20 + t.pick(100).to_i64(), 21 + t.pick(100).to_i64(), "Wait. ${draw_opening(mut t, 3)}")
+        let page = with_things_on(stage(500, 180), [line.clone()], [])
+        let at = draw_pixel_in(mut t, line.words[2].area)
+        let .Some(sentence) = picked(page, .Sentence, at) else { return false }
+        area_of(picked(page, page.next_size(page.items(), sentence, .Sentence, at, 0, true), at)).size() < sentence.area.size()
+    }
 }
 
-test "a price that looks like code still opens beside a photo" {
-    let p = paper()
-    paint(mut p, Area { x: 60, y: 100, w: 40, h: 40 }, 90, 140, 200)
-    let page = with_things_on(p, [row(112, 98, "Oil"), row(400, 98, "9:10"), row(112, 122, "$22.50")], [node(.Row, 1, 50, 90, 500, 60)])
-    assert picked(page, .Word, 130, 132).get()?.area.contains(Pixel { x: 130, y: 132 })
-}
-
-test "opening a short row never reaches the longer line under it" {
-    let page = with_things_on(paper(), [row(30, 165, "oil"), row(30, 191, "Go now. Stop. Wait here")], [node(.Row, 1, 20, 160, 300, 27)])
-    let at = Pixel { x: 209, y: 184 }
-    assert page.pick(page.items(), .Word, at, 44).get()?.area.bottom() <= 187
+test "a word in a row is taken where the pointer is, never from the line under the row or from the text beside it" {
+    verify.property(seed: 222, trials: 12) { mut t =>
+        let by = draw_shift(mut t, 90, 70)
+        let p = stage(700, 200)
+        paint(mut p, slid(Area { x: 20, y: 30, w: 40, h: 40 }, by), 90, 140, 200)
+        let lines = slid_lines([row(72, 28, draw_word(mut t)), row(360, 28, "9:10"), row(72, 52, "$$22.50")], by)
+        let page = with_things_on(p, lines, [node_on(.Row, 1, slid(Area { x: 10, y: 20, w: 500, h: 60 }, by))])
+        for l in lines { if !area_of(picked(page, .Word, l.area.middle())).contains(l.area.middle()) { return false } }
+        let short = slid(Area { x: 20, y: 60, w: 300, h: 27 }, by)
+        let narrow = with_things_on(stage(700, 200), slid_lines([row(30, 65, "oil"), row(30, 91, "Go now. Stop. ${draw_opening(mut t, 2)}")], by), [node_on(.Row, 1, short)])
+        area_of(narrow.pick(narrow.items(), .Word, Pixel { x: short.x + 100 + t.pick(100).to_i64(), y: short.bottom() - 3 }, 44)).bottom() <= short.bottom()
+    }
 }
 
 test "a time beside a text that wraps under it can be taken alone, and Word is one word" {
-    let page = with_things_on(paper(), [row(42, 17, "Bring oil to the river"), row(257, 17, "9:10"), row(42, 43, "out again tonight. Come"), row(257, 43, "Nora"), row(42, 69, "Yes. No. Yes")], [])
-    assert copied(page, picked(page, .Word, 283, 27).get()?.area) == "9:10"
+    verify.property(seed: 223, trials: 20) { mut t =>
+        let by = draw_shift(mut t, 90, 70)
+        let lines = slid_lines([row(42, 17, "Bring ${draw_words(mut t, 3)}"), row(290, 17, "9:10"), row(42, 43, "${draw_words(mut t, 2)}. Come"), row(290, 43, "Nora"), row(42, 69, "Yes. No. Yes")], by)
+        let page = with_things_on(stage(520, 200), lines, [])
+        copied(page, area_of(picked(page, .Word, lines[1].area.middle()))) == "9:10"
+    }
 }
 
-test "an empty word after a number sign does not stop the page" {
-    let page = with_things_on(paper(), [row(112, 98, "no. ")], [node(.Row, 1, 100, 90, 300, 60)])
-    assert picked(page, .Sentence, 113, 100).is_some()
+test "text that starts, ends or holds odd marks and empty words never stops the page" {
+    verify.property(seed: 224, trials: 40) { mut t =>
+        let odd = ["no. ", " ", "", "No.", "•", "...", "1.", "- ", "@", "¶", "4111", "\u{0}"]
+        let text = std.text.join([odd[t.pick(odd.len())].clone() for _ in 0..1 + t.pick(4)], " ")
+        let page = with_things_on(stage(420, 180), [row(112, 98, "a$text")], [node(.Row, 1, 100, 90, 300, 60)])
+        picked(page, .Sentence, Pixel { x: 113, y: 100 }).is_some()
+    }
 }

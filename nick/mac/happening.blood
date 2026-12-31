@@ -29,7 +29,7 @@ priv const KINDS: [Kind; 19] = [
     .Unapproved,
 ]
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(abi.C, Copy)
 pub struct Happening {
     pub kind: u32
     pub display: u32

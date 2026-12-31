@@ -32,27 +32,22 @@ priv fn drawn(code: str, x: i64, y: i64) -> Vec<Line> {
 
 priv const SAMPLE: str = "def total(rows):\n    sum = 0\n    for row in rows:\n        if row.price:\n            sum += row.price\n\n    return sum"
 
-test "code keeps its line breaks, indentation, inner spacing and blank lines" {
-    let blocks = blocks_of(drawn(SAMPLE, 300, 200))
-    assert blocks.len() == 1
-    assert blocks[0].layout().text == SAMPLE
-}
-
-test "any indented code comes back as it was drawn" {
+test "code comes back as it was drawn, with its indentation, inner spacing and blank lines" {
     verify.property(seed: 41, trials: 400) { mut t =>
         let code = ""
         let rows = 2 + t.pick(8)
         for i in 0..rows {
             if i > 0 { code.push("\n") }
+            if i > 1 && i + 1 < rows && t.pick(8) == 0 { code.push("\n") }
             let depth = if i == 0 { 0 } else { t.pick(4) * 4 }
             for _ in 0..depth { code.push(" ") }
             let words = if i == 0 { 4 } else { 1 + t.pick(5) }
             for w in 0..words {
-                if w > 0 { code.push(" ") }
+                if w > 0 { code.push(if t.pick(6) == 0 { "  " } else { " " }) }
                 for _ in 0..4 + t.pick(6) { code.push(["a", "é", "(", "x", "="][t.pick(5)]) }
             }
         }
-        let blocks = blocks_of(drawn(code, 40, 40))
+        let blocks = blocks_of(drawn(code, t.pick(400).to_i64(), t.pick(400).to_i64()))
         blocks.len() == 1 && blocks[0].layout().text == code
     }
 }
@@ -80,14 +75,28 @@ priv fn proportional(x: i64, y: i64) -> Line {
 }
 
 test "proportional text joins words with one space and does not invent indentation" {
-    let blocks = blocks_of([proportional(100, 60), proportional(126, 40)])
-    assert blocks.len() == 1
-    assert blocks[0].layout().text == "Willow little\nWillow little"
+    verify.property(seed: 43, trials: 400) { mut t =>
+        let y = t.pick(400).to_i64()
+        let rows: Vec<Line> = []
+        let want: Vec<str> = []
+        for i in 0..2 + t.pick(4).to_i64() {
+            rows.push(row(200 + t.pick(26).to_i64(), y + i * 26, "Willow little ${draw_words(mut t, 1 + t.pick(3))}"))
+            want.push(std.text.join([w.text.clone() for w in rows[i.to_u64()].words], " "))
+        }
+        shuffle(mut t, mut rows)
+        let blocks = blocks_of(rows)
+        blocks.len() == 1 && blocks[0].layout().text == std.text.join(want, "\n")
+    }
 }
 
 test "each word's place in the text points back at its own box" {
-    let layout = blocks_of(drawn(SAMPLE, 300, 200))[0].layout()
-    assert layout.words.len() == 16
-    let word = layout.words[4]
-    assert layout.text[word.from..word.to] == "0"
+    verify.property(seed: 44, trials: 400) { mut t =>
+        let lines = [row(40, 40 + i * 26, draw_words(mut t, 1 + t.pick(6))) for i in 0..1 + t.pick(5).to_i64()]
+        let layout = blocks_of(lines)[0].layout()
+        let words: Vec<Word> = []
+        for l in lines { for w in l.words { words.push(w.clone()) } }
+        if layout.words.len() != words.len() { return false }
+        for i in 0..words.len() { if layout.text[layout.words[i].from..layout.words[i].to] != words[i].text || layout.words[i].area != words[i].area { return false } }
+        true
+    }
 }

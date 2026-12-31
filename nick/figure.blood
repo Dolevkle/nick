@@ -141,7 +141,8 @@ priv fn seek(p: Picture, area: Area, text: [Area], depth: u64, mut out: Vec<Figu
         let near = [t for t in text if !t.clipped(a).is_empty()]
         let bare = wordless(clump, near)
         if bare * 10 < clump.cells.len().to_i64() * 4 || bare * GRAIN * GRAIN * 12 < a.w * a.h { continue }
-        out.push(Figure { area: a, alpha: mask_of(p, a, paper.shade) })
+        let behind = if apart(own.shade, paper.shade) <= UNLIKE { own.shade } else { paper.shade }
+        out.push(Figure { area: a, alpha: mask_of(p, a, behind) })
     }
 }
 

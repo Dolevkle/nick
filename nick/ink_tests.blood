@@ -15,7 +15,7 @@ priv const WIDE: i64 = 16
 priv const HIGH: i64 = 34
 
 priv fn typed(code: str) -> Picture {
-    let p = Picture.blank(700, 420)
+    let p = Picture.blank(460, 300)
     for i in 0..p.rgba.len() { p.rgba[i] = 255 }
     let row: i64 = 0
     for line in code.lines() {
@@ -62,31 +62,52 @@ priv fn reread_twice(real: str, first: str, second: str) -> str {
     blocks_of(lines)[0].layout().text
 }
 
+priv const LETTERS: [str; 4] = ["a", "f", "n", "t"]
+
+priv fn draw_name_in_font(mut t: std.Tape) -> str {
+    let out = "aunt"
+    for _ in 0..t.pick(3) { out.push(LETTERS[t.pick(4)]) }
+    out
+}
+
+priv fn draw_code(mut t: std.Tape, has_inner_bracket: bool) -> str {
+    "fun ${draw_name_in_font(mut t)} {\n  fan3 ${draw_name_in_font(mut t)} {\n    aunt ${draw_name_in_font(mut t)}${if has_inner_bracket { " {" } else { "" }}\n  }\n}"
+}
+
+priv fn misread(code: str, at: u64, as_letter: str) -> str { "${code[..at]}$as_letter${code[at + 1..]}" }
+
 test "a line the first reading dropped comes back, learned from the mirrored bracket" {
-    let real = "fun tuna {\n  fan3 aunt {\n    aunt tuna\n  }\n}"
-    assert reread(real, "fun tuna {\n  fan3 aunt {\n    aunt tuna") == real
+    verify.property(seed: 141, trials: 12) { mut t =>
+        let real = draw_code(mut t, false)
+        reread(real, real[..real.len() - 6].clone()) == real
+    }
 }
 
 test "a bracket misread once is corrected by the others of its shape" {
-    let real = "fun tuna {\n  fan3 aunt {\n    aunt tuna {\n  }\n}"
-    assert reread(real, "fun tuna {\n  fan3 aunt (\n    aunt tuna {\n  }\n}") == real
+    verify.property(seed: 142, trials: 12) { mut t =>
+        let real = draw_code(mut t, true)
+        let at: Vec<u64> = [i for i in 0..real.len() if real[i..i + 1] == "{"]
+        reread(real, misread(real, at[t.pick(at.len())], ["(", "["][t.pick(2)])) == real
+    }
 }
 
 test "a letter is never swapped for another letter" {
-    let real = "fun tuna {\n  fan3 aunt {\n    aunt tuna\n  }\n}"
-    let first = "fun tuna {\n  fan3 aunt {\n    auat tuna\n  }\n}"
-    assert reread(real, first) == first
+    verify.property(seed: 143, trials: 12) { mut t =>
+        let real = draw_code(mut t, false)
+        let at = (real.find("    aunt") ?? 0) + 5 + t.pick(3)
+        let first = misread(real, at, ["a", "f", "n", "u", "t"][t.pick(5)])
+        reread(real, first) == first
+    }
 }
 
-test "two readings settle a letter by its shape, whichever of them was wrong" {
-    let real = "fun tuna {\n  fan3 aunt {\n    aunt tuna\n  }\n}"
-    let worse = "fun tuna {\n  fan3 aunt {\n    auat tuna\n  }\n}"
-    assert reread_twice(real, worse, real) == real
-    assert reread_twice(real, real, worse) == real
-}
-
-test "when the shape backs neither reading, the first one stays" {
-    let real = "fun tuna {\n  fan3 aunt {\n    aunt tuna\n  }\n}"
-    let first = "fun tuna {\n  fan3 aunt {\n    auxt tuna\n  }\n}"
-    assert reread_twice(real, first, "fun tuna {\n  fan3 aunt {\n    auyt tuna\n  }\n}") == first
+test "two readings settle a letter by its shape, whichever of them was wrong, and the first stays when both are" {
+    verify.property(seed: 144, trials: 12) { mut t =>
+        let real = draw_code(mut t, false)
+        let at = (real.find("    aunt") ?? 0) + 6 + t.pick(2)
+        let other = LETTERS[t.pick(4)]
+        if real[at..at + 1] == other { return true }
+        let worse = misread(real, at, other)
+        let lost = misread(real, at, "x")
+        reread_twice(real, worse, real) == real && reread_twice(real, real, worse) == real && reread_twice(real, lost, misread(real, at, "y")) == lost
+    }
 }

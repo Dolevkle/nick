@@ -5,6 +5,7 @@ pub enum Rule {
     TrailingSemicolon
     BareItem
     InlineTest
+    ExampleTest
     UnsafeService
     WildcardArm
     RetiredForm
@@ -101,6 +102,8 @@ priv fn is_core(path: str) -> bool { path.starts_with("nick/") && !path.starts_w
 
 pub fn is_test_path(path: str) -> bool { path.ends_with("_tests.blood") }
 
+priv fn is_proof_path(path: str) -> bool { path.ends_with("model_tests.blood") || path.ends_with("contract_tests.blood") }
+
 priv fn scan_blood(path: str, text: str) -> Vec<Finding> {
     let found: Vec<Finding> = []
     let at = path.clone()
@@ -109,6 +112,7 @@ priv fn scan_blood(path: str, text: str) -> Vec<Finding> {
     }
     let in_tests = is_test_path(path)
     let variant_indent: Option<u64> = .None
+    let example: Option<u64> = .None
     let number: u64 = 0
     for code in text.lines() {
         number += 1
@@ -122,6 +126,12 @@ priv fn scan_blood(path: str, text: str) -> Vec<Finding> {
         }
         if code.starts_with("test ") && !in_tests {
             found.push(Finding { rule: .InlineTest, path: at.clone(), line: number, fix: "move the test to a sibling `*_tests.blood`" })
+        }
+        if code.starts_with("test ") && in_tests && !is_proof_path(path) { example = .Some(number) }
+        if body.contains("verify.") || body.contains("(seed: u64") { example = .None }
+        if example is .Some(began) && (code == "}" || code.starts_with("test ") && code.ends_with("}")) {
+            found.push(Finding { rule: .ExampleTest, path: at.clone(), line: began, fix: "state what holds for any input, with `verify.property` or a `seed: u64`" })
+            example = .None
         }
         if body.contains("std.Unsafe") {
             found.push(Finding { rule: .UnsafeService, path: at.clone(), line: number, fix: "pass slices or handles through `extern service`" })

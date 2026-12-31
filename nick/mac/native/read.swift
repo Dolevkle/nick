@@ -163,8 +163,9 @@ func settleReader(_ image: CGImage, _ words: Int) -> Bool {
   return verdict.isSound.withLock { $0 }
 }
 
-@_cdecl("nick_read_part")
-func readPart(_ width: Int, _ height: Int, _ rgba: UnsafePointer<UInt8>, _ size: Int, _ marks: UnsafeMutablePointer<Int32>, _ marksRoom: Int, _ letters: UnsafeMutablePointer<UInt8>, _ lettersRoom: Int) -> Int {
+@c @implementation
+public func nick_read_part(_ wide: Int64, _ tall: Int64, _ rgba: UnsafePointer<UInt8>!, _ size: Int, _ marks: UnsafeMutablePointer<Int32>!, _ marksRoom: Int, _ letters: UnsafeMutablePointer<UInt8>!, _ lettersRoom: Int) -> UInt64 {
+  let width = Int(wide), height = Int(tall)
   guard size >= width * height * 4, let space = CGColorSpace(name: CGColorSpace.sRGB), let data = CGDataProvider(data: Data(bytes: rgba, count: size) as CFData),
     let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: data, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
   else { return 0 }
@@ -178,7 +179,7 @@ func readPart(_ width: Int, _ height: Int, _ rgba: UnsafePointer<UInt8>, _ size:
   guard let sheet = answer.sheet.withLock({ $0 }), sheet.marks.count <= marksRoom, sheet.letters.count <= lettersRoom else { return 0 }
   for (i, mark) in sheet.marks.enumerated() { marks[i] = mark }
   for (i, letter) in sheet.letters.enumerated() { letters[i] = letter }
-  return sheet.marks.count
+  return UInt64(sheet.marks.count)
 }
 
 @_cdecl("nick_read_page")

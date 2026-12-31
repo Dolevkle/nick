@@ -201,6 +201,21 @@ order, the old picture came back 15 times out of 15. `nick_draw_now` therefore d
 A tap that comes while a dropped piece still fades wipes the glass before the new freeze. `Mac.held()` reports blood that
 is still in a window, and the tests expect 0 after every way to leave.
 
+## Tests and the native edge
+
+There are three kinds of tests. A model test visits every order of events in a small world and is a proof of that world.
+A property test draws its inputs from a seed, so it is only a sample. A contract test holds the edge to Apple's code.
+The gate refuses a test of one hand-picked example, since it only shows that the example works.
+
+Blood writes `nick/mac/native/edge.h` from its own declarations, and the native code includes it. If a parameter, an event
+or a struct field differs, clang or swiftc refuses the build. Two parameters of the same type can still be swapped
+without a word. After a change to a declaration in Blood, run `blood run bench.main -- edge` before you touch the
+native code. The header has to match the native code for that command to build.
+
+`nick/mac/desk_tests.blood` walks the real `Desk` through random keys, late pages, drags and answers from the apps, on
+a still picture. After each step it compares the Mac's own state and the shown page with the session. It leaves out
+one thing macOS never does, which is to deliver the picture of one freeze twice.
+
 ## Keeping one approval
 
 macOS ties an approval to an app's identity. An ad hoc build has no owner, so its identity is the fingerprint of that

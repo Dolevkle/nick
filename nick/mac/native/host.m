@@ -56,7 +56,7 @@ static NSString *const CHOICES[] = {@"reveal", @"whole-only", @"log"};
   id<MTLTexture> frame;
   NSData *marks, *letters;
   NSArray<Thing *> *things;
-  NickDisplay place;
+  Place place;
   double awaited;
 }
 @end
@@ -148,10 +148,10 @@ static _Atomic uint64_t wanted;
 
 static double now(void) { return CACurrentMediaTime(); }
 
-static NickDisplay place_of(NSScreen *screen) {
+static Place place_of(NSScreen *screen) {
   CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
   CGRect bounds = CGDisplayBounds(display);
-  return (NickDisplay){.id = display, .x = bounds.origin.x, .y = bounds.origin.y, .width = bounds.size.width, .height = bounds.size.height, .scale = screen.backingScaleFactor};
+  return (Place){.id = display, .x = bounds.origin.x, .y = bounds.origin.y, .width = bounds.size.width, .height = bounds.size.height, .scale = screen.backingScaleFactor};
 }
 
 static CGPoint flipped(NSPoint at) { return CGPointMake(at.x, NSScreen.screens[0].frame.size.height - at.y); }
@@ -168,17 +168,17 @@ static void on_main(dispatch_block_t work) {
   else dispatch_sync(dispatch_get_main_queue(), work);
 }
 
-static void push(NickEvent event) {
+static void push(Happening event) {
   @synchronized(host->queue) {
-    [host->queue addObject:[NSValue valueWithBytes:&event objCType:@encode(NickEvent)]];
+    [host->queue addObject:[NSValue valueWithBytes:&event objCType:@encode(Happening)]];
   }
   dispatch_semaphore_signal(host->waiting);
   if (host->still) wake();
 }
 
-static void say(NickEventKind kind, uint64_t turn, uint32_t display) {
+static void say(Kind kind, uint64_t turn, uint32_t display) {
   CGPoint at = pointer();
-  push((NickEvent){.kind = kind, .turn = turn, .display = display, .x = at.x, .y = at.y});
+  push((Happening){.kind = kind, .turn = turn, .display = display, .x = at.x, .y = at.y});
 }
 
 static BOOL key_down(void) { return (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & RIGHT_OPTION) != 0; }
@@ -246,14 +246,14 @@ static CVPixelBufferRef grown_at(uint32_t index) {
   return pane ? pane->grown : NULL;
 }
 
-static void leave_now(NickEventKind kind) {
+static void leave_now(Kind kind) {
   host->left = now();
   say(kind, host->turn, 0);
 }
 
 static void resize(uint32_t way) {
   CGPoint at = pointer();
-  push((NickEvent){.kind = NickSized, .turn = host->turn, .x = at.x, .y = at.y, .button = way});
+  push((Happening){.kind = KindSized, .turn = host->turn, .x = at.x, .y = at.y, .button = way});
 }
 
 @implementation Glass {
@@ -269,7 +269,7 @@ static void resize(uint32_t way) {
 }
 - (void)keyDown:(NSEvent *)event {
   if (!host->covering) return;
-  if (event.keyCode == ESCAPE) leave_now(NickEscaped);
+  if (event.keyCode == ESCAPE) leave_now(KindEscaped);
   else if (host->held) [host check];
   if (event.keyCode == ARROW_DOWN) resize(1);
   if (event.keyCode == ARROW_UP) resize(2);
@@ -300,19 +300,19 @@ static void resize(uint32_t way) {
   moved = YES;
   host->press = event;
   CGPoint from = flipped(start);
-  push((NickEvent){.kind = NickPulled, .turn = host->turn, .x = from.x, .y = from.y});
+  push((Happening){.kind = KindPulled, .turn = host->turn, .x = from.x, .y = from.y});
 }
 - (void)mouseUp:(NSEvent *)event {
   if (moved) return;
   CGPoint at = flipped(start);
-  push((NickEvent){.kind = NickClicked, .turn = host->turn, .x = at.x, .y = at.y});
+  push((Happening){.kind = KindClicked, .turn = host->turn, .x = at.x, .y = at.y});
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
   return NSDragOperationCopy;
 }
 - (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)at operation:(NSDragOperation)operation {
   CGPoint to = flipped(at);
-  push((NickEvent){.kind = NickDragEnded, .turn = host->turn, .x = to.x, .y = to.y, .button = operation != NSDragOperationNone});
+  push((Happening){.kind = KindDragEnded, .turn = host->turn, .x = to.x, .y = to.y, .button = operation != NSDragOperationNone});
 }
 @end
 
@@ -375,10 +375,10 @@ static void resize(uint32_t way) {
 }
 
 - (void)awaitApproval {
-  say(NickUnapproved, 0, 0);
+  say(KindUnapproved, 0, 0);
   [NSTimer scheduledTimerWithTimeInterval:APPROVAL_SECONDS repeats:YES block:^(NSTimer *timer) {
     if (!CGPreflightScreenCaptureAccess()) {
-      say(NickUnapproved, 0, 0);
+      say(KindUnapproved, 0, 0);
       return;
     }
     [timer invalidate];
@@ -394,7 +394,7 @@ static void resize(uint32_t way) {
 }
 
 static OSStatus escaped(EventHandlerCallRef next, EventRef event, void *context) {
-  if (host->covering) leave_now(NickEscaped);
+  if (host->covering) leave_now(KindEscaped);
   return noErr;
 }
 
@@ -506,7 +506,7 @@ static OSStatus escaped(EventHandlerCallRef next, EventRef event, void *context)
 - (void)practiceDrawing:(CVPixelBufferRef)pixels {
   MTLTextureDescriptor *wanted = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:512 height:512 mipmapped:NO];
   wanted.usage = MTLTextureUsageRenderTarget;
-  NickScene scene = {.frame = 1, .grain = 2, .scale = 1};
+  Scene scene = {.frame = 1, .grain = 2, .scale = 1};
   const float drops[] = {60, 60, 1, 64, 60, 1, 68, 60, 1};
   id<MTLCommandBuffer> buffer = [stage commandBuffer];
   [stage poolDrops:drops count:3 scene:scene into:buffer];
@@ -541,7 +541,7 @@ static void warmed(void *context, const int32_t *marks, intptr_t marks_count, co
   }
   dispatch_async(dispatch_get_main_queue(), ^{
     if (host->trace) fprintf(stderr, "ready at %.3f\n", now());
-    say(NickReady, 0, 0);
+    say(KindReady, 0, 0);
     [host wakeApp:NSWorkspace.sharedWorkspace.frontmostApplication];
   });
 }
@@ -621,14 +621,14 @@ static void warmed(void *context, const int32_t *marks, intptr_t marks_count, co
 }
 
 - (void)interrupted {
-  say(NickInterrupted, turn, 0);
+  say(KindInterrupted, turn, 0);
 }
 
 - (BOOL)hasSameScreens {
   NSArray<NSScreen *> *screens = NSScreen.screens;
   if (screens.count != panes.count) return NO;
   for (NSUInteger i = 0; i < panes.count; i++) {
-    NickDisplay now = place_of(screens[i]), was = panes[i]->place;
+    Place now = place_of(screens[i]), was = panes[i]->place;
     if (now.id != was.id || now.x != was.x || now.y != was.y || now.width != was.width || now.height != was.height || now.scale != was.scale) return NO;
   }
   return YES;
@@ -662,7 +662,7 @@ static void warmed(void *context, const int32_t *marks, intptr_t marks_count, co
     [self check];
     held = NO;
     upAt = now();
-    say(NickKeyUp, turn, 0);
+    say(KindKeyUp, turn, 0);
     return;
   }
   held = YES;
@@ -670,13 +670,13 @@ static void warmed(void *context, const int32_t *marks, intptr_t marks_count, co
   if (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & OTHER_KEYS) return;
   if (covering) left = downAt;
   else pressed = downAt;
-  say(NickKeyDown, turn, 0);
+  say(KindKeyDown, turn, 0);
 }
 
 - (void)check {
   CGPoint at = pointer();
   double still = MIN(now() - coveredAt, CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType));
-  push((NickEvent){.kind = NickChecked, .turn = turn, .x = at.x, .y = at.y, .ms = still * 1000, .key = [self isTyping], .button = (NSEvent.pressedMouseButtons & 1) != 0});
+  push((Happening){.kind = KindChecked, .turn = turn, .x = at.x, .y = at.y, .ms = still * 1000, .key = [self isTyping], .button = (NSEvent.pressedMouseButtons & 1) != 0});
 }
 
 - (void)startPulse {
@@ -720,7 +720,7 @@ static void warmed(void *context, const int32_t *marks, intptr_t marks_count, co
   ticked = at;
   ticking = YES;
   CGPoint p = pointer();
-  push((NickEvent){.kind = NickTicked, .turn = turn, .x = p.x, .y = p.y, .ms = ms});
+  push((Happening){.kind = KindTicked, .turn = turn, .x = p.x, .y = p.y, .ms = ms});
 }
 
 - (NSArray<Thing *> *)thingsIn:(CGImageRef)image {
@@ -816,7 +816,7 @@ bool nick_open_still(const char *path, double scale) {
   CGImageRelease(image);
   CVPixelBufferUnlockBaseAddress(host->still, 0);
   Pane *pane = [Pane new];
-  pane->place = (NickDisplay){.id = 1, .width = width / scale, .height = height / scale, .scale = scale};
+  pane->place = (Place){.id = 1, .width = width / scale, .height = height / scale, .scale = scale};
   [host->panes addObject:pane];
   return true;
 }
@@ -827,7 +827,7 @@ void nick_run(void) { [NSApp run]; }
 
 void nick_quit(void) { exit(1); }
 
-void nick_next(NickEvent *out) {
+void nick_next(Happening *out) {
   @autoreleasepool {
     double spent = (now() - host->alive) * 1000;
     if (host->trace && host->alive > 0 && spent > 20) fprintf(stderr, "event %d took %.1f ms\n", out->kind, spent);
@@ -842,16 +842,16 @@ void nick_next(NickEvent *out) {
       [host->queue[0] getValue:out size:sizeof *out];
       [host->queue removeObjectAtIndex:0];
     }
-    if (out->kind == NickTicked) host->ticking = NO;
+    if (out->kind == KindTicked) host->ticking = NO;
   }
 }
 
-static size_t nick_displays_now(NickDisplay *out, size_t room) {
+static size_t nick_displays_now(Place *out, size_t room) {
   for (size_t i = 0; i < MIN(room, host->panes.count); i++) out[i] = host->panes[i]->place;
   return host->panes.count;
 }
 
-size_t nick_displays(NickDisplay *out, size_t room) {
+uint64_t nick_displays(Place *out, size_t room) {
   __block size_t answer;
   on_main(^{ answer = nick_displays_now(out, room); });
   return answer;
@@ -882,15 +882,15 @@ void nick_cover(void) {
 
 static void read_trees(uint64_t turn) {
   NSMutableData *places = [NSMutableData new];
-  for (Pane *pane in host->panes) [places appendBytes:&pane->place length:sizeof(NickDisplay)];
+  for (Pane *pane in host->panes) [places appendBytes:&pane->place length:sizeof(Place)];
   dispatch_async(host->work, ^{
     double began = now();
-    NSArray<NSData *> *trees = nick_read_trees(places.bytes, places.length / sizeof(NickDisplay), getpid());
+    NSArray<NSData *> *trees = nick_read_trees(places.bytes, places.length / sizeof(Place), getpid());
     dispatch_async(dispatch_get_main_queue(), ^{
       if (turn != host->turn || !host->covering) return;
       host->trees = trees;
       if (host->trace) fprintf(stderr, "apps answered after %.0f ms\n", (now() - began) * 1000);
-      say(NickTreeRead, turn, 0);
+      say(KindTreeRead, turn, 0);
     });
   });
 }
@@ -912,7 +912,7 @@ static void give_up(uint64_t turn) {
   if (turn != host->turn || !host->covering || has_every_picture()) return;
   BOOL is_frozen = NO;
   for (Pane *pane in host->panes) is_frozen |= pane->pixels != NULL;
-  say(is_frozen ? NickInterrupted : NickCaptureFailed, turn, 0);
+  say(is_frozen ? KindInterrupted : KindCaptureFailed, turn, 0);
 }
 
 static void captured(uint64_t turn, uint32_t index, CVPixelBufferRef pixels) {
@@ -922,7 +922,7 @@ static void captured(uint64_t turn, uint32_t index, CVPixelBufferRef pixels) {
   [pane forget];
   pane->pixels = CVPixelBufferRetain(pixels);
   pane->frame = [host->stage textureOfPixels:pixels];
-  if (is_first) say(NickCaptured, turn, 0);
+  if (is_first) say(KindCaptured, turn, 0);
   else if (wanted == turn) {
     Pane *first = pane_at(host->first);
     if (first && first->marks) read_pane(turn, index);
@@ -975,7 +975,7 @@ static void nick_capture_now(uint64_t turn, uint32_t first) {
   }
   if (!host->content || host->panes.count == 0) {
     [host learnDisplays];
-    say(NickCaptureFailed, turn, 0);
+    say(KindCaptureFailed, turn, 0);
     return;
   }
   if (AXIsProcessTrusted()) read_trees(turn);
@@ -1014,7 +1014,7 @@ static void page_read(void *context, const int32_t *marks, intptr_t marks_count,
     for (uint32_t i = 0; is_turn_of_others && i < host->panes.count; i++)
       if (i != host->first && host->panes[i]->pixels) read_pane(reading.turn, i);
     if (host->trace) fprintf(stderr, "%s%s read after %.0f ms\n", reading.index == host->first ? "" : "other ", is_last ? "tables" : "text", (now() - host->frozen) * 1000);
-    say(NickPageRead, reading.turn, reading.index);
+    say(KindPageRead, reading.turn, reading.index);
   });
 }
 
@@ -1041,7 +1041,7 @@ static void read_pane(uint64_t turn, uint32_t index) {
       if (turn != host->turn || !pane || !pane->pixels) return;
       pane->things = found;
       if (host->trace) fprintf(stderr, "%sobjects read after %.0f ms\n", index == host->first ? "" : "other ", (now() - host->frozen) * 1000);
-      say(NickObjectsFound, turn, index);
+      say(KindObjectsFound, turn, index);
     });
   });
 }
@@ -1069,7 +1069,7 @@ static void forget_frames(void) {
 void nick_found(uint64_t turn, uint32_t display) {
   on_main(^{
     if (host->trace) fprintf(stderr, "work %llu done after %.0f ms\n", turn, (now() - host->frozen) * 1000);
-    say(NickPageFound, turn, display);
+    say(KindPageFound, turn, display);
   });
 }
 
@@ -1115,7 +1115,7 @@ static void nick_let_go_now(void) {
   forget_frames();
   [host->stage clearPiece];
   if (!host->covering) [host hide];
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(COOL_SECONDS * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ say(NickCooled, dropped, 0); });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(COOL_SECONDS * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ say(KindCooled, dropped, 0); });
 }
 
 void nick_let_go(void) {
@@ -1130,7 +1130,7 @@ static size_t nick_marks_now(uint32_t display, int32_t *out, size_t room) {
   return count;
 }
 
-size_t nick_marks(uint32_t display, int32_t *out, size_t room) {
+uint64_t nick_marks(uint32_t display, int32_t *out, size_t room) {
   __block size_t answer;
   on_main(^{ answer = nick_marks_now(display, out, room); });
   return answer;
@@ -1143,7 +1143,7 @@ static size_t nick_nodes_now(uint32_t display, int32_t *out, size_t room) {
   return count;
 }
 
-size_t nick_nodes(uint32_t display, int32_t *out, size_t room) {
+uint64_t nick_nodes(uint32_t display, int32_t *out, size_t room) {
   __block size_t answer;
   on_main(^{ answer = nick_nodes_now(display, out, room); });
   return answer;
@@ -1156,7 +1156,7 @@ static size_t nick_letters_now(uint32_t display, uint8_t *out, size_t room) {
   return pane->letters.length;
 }
 
-size_t nick_letters(uint32_t display, uint8_t *out, size_t room) {
+uint64_t nick_letters(uint32_t display, uint8_t *out, size_t room) {
   __block size_t answer;
   on_main(^{ answer = nick_letters_now(display, out, room); });
   return answer;
@@ -1174,7 +1174,7 @@ static size_t nick_object_now(uint32_t display, size_t index, int32_t *area, siz
   return thing.alpha.length;
 }
 
-size_t nick_object(uint32_t display, size_t index, int32_t *area, size_t area_room, uint8_t *alpha, size_t room) {
+uint64_t nick_object(uint32_t display, uint64_t index, int32_t *area, size_t area_room, uint8_t *alpha, size_t room) {
   __block size_t answer;
   on_main(^{ answer = nick_object_now(display, index, area, area_room, alpha, room); });
   return answer;
@@ -1268,7 +1268,7 @@ void nick_set_piece(uint64_t width, uint64_t height, const uint8_t *rgba, size_t
   on_main(^{ nick_set_piece_now(width, height, rgba, room); });
 }
 
-static void nick_draw_now(const NickScene *scene, const float *drops, size_t floats) {
+static void nick_draw_now(const Scene *scene, const float *drops, size_t floats) {
   if (!host->shown) return;
   host->wet = floats > 0;
   @autoreleasepool {
@@ -1311,7 +1311,7 @@ static void nick_draw_now(const NickScene *scene, const float *drops, size_t flo
   }
 }
 
-void nick_draw(const NickScene *scene, const float *drops, size_t floats) {
+void nick_draw(const Scene *scene, const float *drops, size_t floats) {
   on_main(^{ nick_draw_now(scene, drops, floats); });
 }
 
@@ -1331,7 +1331,7 @@ static void film_hint(uint8_t *bgra) {
   CGColorSpaceRelease(space);
 }
 
-size_t nick_film(uint8_t *bgra, size_t room) {
+uint64_t nick_film(uint8_t *bgra, size_t room) {
   size_t need = host->film.width * host->film.height * 4;
   if (room >= need) [host->film getBytes:bgra bytesPerRow:host->film.width * 4 fromRegion:MTLRegionMake2D(0, 0, host->film.width, host->film.height) mipmapLevel:0];
   if (room < need) return need;

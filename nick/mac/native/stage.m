@@ -117,7 +117,7 @@ static const int STRIDES[] = {8, 8, 8, 6, 5, 4, 3, 3, 2, 2, 1, 1};
   return pass;
 }
 
-- (void)poolDrops:(const float *)drops count:(NSUInteger)count scene:(NickScene)scene into:(id<MTLCommandBuffer>)buffer {
+- (void)poolDrops:(const float *)drops count:(NSUInteger)count scene:(Scene)scene into:(id<MTLCommandBuffer>)buffer {
   count = MIN(count, MOST_DROPS);
   hasPool = count > 0;
   if (!hasPool) return;
@@ -181,7 +181,7 @@ static const int STRIDES[] = {8, 8, 8, 6, 5, 4, 3, 3, 2, 2, 1, 1};
   }];
 }
 
-- (void)drawScene:(NickScene)scene frame:(id<MTLTexture>)frame origin:(simd_float2)origin size:(simd_float2)size scale:(float)scale to:(id<MTLTexture>)target into:(id<MTLCommandBuffer>)buffer {
+- (void)drawScene:(Scene)scene frame:(id<MTLTexture>)frame origin:(simd_float2)origin size:(simd_float2)size scale:(float)scale to:(id<MTLTexture>)target into:(id<MTLCommandBuffer>)buffer {
   StagePane pane = pool;
   pane.origin = origin;
   pane.size = size;

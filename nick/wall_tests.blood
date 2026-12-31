@@ -4,117 +4,166 @@ priv const TALL: i64 = 20
 
 priv fn word(text: str, x: i64, y: i64) -> Word { Word { text: text.clone(), area: Area { x, y, w: char_count(text) * 10, h: TALL } } }
 
-priv fn screen(card: Option<Area>, guide: Option<i64>) -> Picture {
+@derive(Copy)
+priv struct Window { card: Area, paper: u8, plate: u8 }
+
+priv fn draw_window(mut t: std.Tape) -> Window {
+    let is_dark = t.bool()
+    let x = 160 + t.pick(60).to_i64()
+    let y = 40 + t.pick(20).to_i64()
+    Window { card: Area { x, y, w: 560 - x, h: 160 }, paper: if is_dark { 30 } else { 240 }, plate: if is_dark { 235 } else { 30 } }
+}
+
+priv fn open_page(s: Window) -> Picture {
     let p = Picture.blank(600, 300)
-    for y in 0..300i64 {
-        for x in 0..600i64 {
-            let shade: u8 = 240
-            if card is .Some(a) { if a.contains(Pixel { x, y }) { shade = 30 } }
-            if guide is .Some(at) { if x >= at && x < at + 2 { shade = 120 } }
-            for c in 0..4u64 { p.rgba[offset_of(p, x, y) + c] = shade }
-        }
-    }
+    paint(mut p, p.bounds(), s.paper, s.paper, s.paper)
     p
 }
 
-priv const CARD: Area = Area { x: 200, y: 40, w: 300, h: 160 }
+priv fn screen(s: Window) -> Picture {
+    let p = open_page(s)
+    paint(mut p, s.card, s.plate, s.plate, s.plate)
+    p
+}
+
+priv fn one_word(text: str, x: i64, y: i64) -> Line { Line.from_words([word(text, x, y)]) }
 
 priv fn text_of(blocks: [Block]) -> Vec<str> { [b.layout().text.clone() for b in blocks] }
 
-test "a line read across two windows is cut at the window's edge" {
-    let line = Line.from_words([word("behind", 130, 80), word("front", 220, 80)])
-    let rooms = screen(.Some(CARD), .None).rooms([line])
-    assert text_of(blocks_of(rooms.lines)) == ["behind", "front"]
-}
-
-test "both halves of a cut line are looked at again, each on its own side" {
-    let line = Line.from_words([word("behind", 130, 80), word("front", 220, 80)])
-    let rooms = screen(.Some(CARD), .None).rooms([line])
-    assert rooms.doubts.len() == 2
-    assert rooms.doubts[0].right() <= CARD.x
-    assert rooms.doubts[1].x >= CARD.x
+test "a line read across two windows is cut at the window's edge, and each half is looked at again on its own side" {
+    verify.property(seed: 161, trials: 40) { mut t =>
+        let s = draw_window(mut t)
+        let behind = draw_word(mut t)
+        let front = draw_word(mut t)
+        let y = s.card.y + 10 + t.pick(100).to_i64()
+        let line = Line.from_words([word(behind, s.card.x - char_count(behind) * 10 - 10 - t.pick(20).to_i64(), y), word(front, s.card.x + 10 + t.pick(20).to_i64(), y)])
+        let rooms = screen(s).rooms([line])
+        text_of(blocks_of(rooms.lines)) == [behind, front] && rooms.doubts.len() == 2 && rooms.doubts[0].right() <= s.card.x && rooms.doubts[1].x >= s.card.x
+    }
 }
 
 test "rows of a card never join the rows around it, even through a third row" {
-    let lines = [
-        Line.from_words([word("above the card and wide", 0, 10)])
-        Line.from_words([word("left side", 100, 60)])
-        Line.from_words([word("inside", 220, 60)])
-        Line.from_words([word("inside", 220, 90)])
-        Line.from_words([word("below the card and also quite a bit wider", 0, 210)])
-    ]
-    let blocks = blocks_of(screen(.Some(CARD), .None).rooms(lines).lines)
-    assert std.text.join(text_of(blocks), "|").contains("|inside\ninside|")
+    verify.property(seed: 162, trials: 40) { mut t =>
+        let s = draw_window(mut t)
+        let c = s.card
+        let inside = [draw_word(mut t), draw_word(mut t), draw_word(mut t)]
+        let lines: Vec<Line> = [
+            one_word("above the card and quite a bit wider", c.x - 120, c.y - 30)
+            one_word("left side", c.x - 110, c.y + 20)
+            one_word("below the card and also quite a bit wider", c.x - 120, c.bottom() + 10)
+        ]
+        for i in 0..3u64 { lines.push(one_word(inside[i], c.x + 20, c.y + 20 + i.to_i64() * 30)) }
+        shuffle(mut t, mut lines)
+        let want = std.text.join([i.clone() for i in inside], "\n")
+        text_of(blocks_of(screen(s).rooms(lines).lines)).contains(want)
+    }
 }
 
 test "a thin guide line in an editor is not a wall" {
-    let lines = [Line.from_words([word("if ready", 100, 60)]), Line.from_words([word("go", 140, 90)])]
-    assert blocks_of(screen(.None, .Some(120)).rooms(lines).lines).len() == 1
+    verify.property(seed: 163, trials: 40) { mut t =>
+        let s = draw_window(mut t)
+        let at = 100 + t.pick(300).to_i64()
+        let y = 20 + t.pick(200).to_i64()
+        let p = open_page(s)
+        paint(mut p, Area { x: at + 20, y: 0, w: 1 + t.pick(2).to_i64(), h: 300 }, 120, 120, 120)
+        blocks_of(p.rooms([one_word("if ready", at, y), one_word("go", at + 40, y + 30)]).lines).len() == 1
+    }
 }
 
 test "a second look replaces only what it covers, and not when it saw less" {
-    let lines = [Line.from_words([word("uns", 0, 0)]), Line.from_words([word("stays", 0, 100)])]
-    let at = Area { x: 0, y: 0, w: 200, h: 30 }
-    assert text_of(blocks_of(second_look(lines, at, [Line.from_words([word("sum", 0, 0)])]))) == ["sum", "stays"]
-    assert text_of(blocks_of(second_look(lines, at, []))) == ["uns", "stays"]
+    verify.property(seed: 164, trials: 300) { mut t =>
+        let y = t.pick(100).to_i64()
+        let lines = [one_word("uns", 0, y), one_word("stays", 0, y + 100)]
+        let at = Area { x: 0, y, w: 200, h: 30 }
+        let better = draw_word(mut t)
+        text_of(blocks_of(second_look(lines, at, [one_word(better, 0, 0)]))) == [better, "stays"] && text_of(blocks_of(second_look(lines, at, []))) == ["uns", "stays"]
+    }
 }
 
-priv fn at(side: Room, y: i64) -> Line { Line { room: side, ..Line.from_words([word("cell", side.from + 20, y)]) } }
+priv fn at(side: Room, y: i64) -> Line { Line { room: side, ..one_word("cell", side.from + 20, y) } }
 
 test "a false table across two windows is not a table" {
-    let cells: Vec<Cell> = []
-    for i in 0..4u64 { cells.push(Cell { text: "x", row: i / 2, column: i % 2, row_span: 1, column_span: 1, area: Area { x: (i % 2).to_i64() * 250, y: (i / 2).to_i64() * 80, w: 250, h: 80 } }) }
-    let left = Room { from: 0, to: 200, ..ANYWHERE }
-    let right = Room { from: 200, to: 500, ..ANYWHERE }
-    assert !is_table(cells, [at(left, 10), at(left, 90), at(right, 40), at(right, 120)])
-    assert is_table(cells, [at(left, 10), at(left, 90), at(right, 10), at(right, 90)])
+    verify.property(seed: 165, trials: 300) { mut t =>
+        let split = 150 + t.pick(100).to_i64()
+        let left = Room { from: 0, to: split, ..ANYWHERE }
+        let right = Room { from: split, to: 500, ..ANYWHERE }
+        let cells: Vec<Cell> = []
+        for i in 0..4u64 { cells.push(Cell { text: "x", row: i / 2, column: i % 2, row_span: 1, column_span: 1, area: Area { x: (i % 2).to_i64() * split, y: (i / 2).to_i64() * 80, w: 250, h: 80 } }) }
+        let off = 25 + t.pick(10).to_i64()
+        !is_table(cells, [at(left, 10), at(left, 90), at(right, 10 + off), at(right, 90 + off)]) && is_table(cells, [at(left, 10), at(left, 90), at(right, 10), at(right, 90)])
+    }
 }
 
 test "a row found only by its letter shapes is looked at again" {
-    let known = [Line.from_words([word("known", 220, 60)])]
-    let rooms = screen(.Some(CARD), .None).rooms([known[0].clone(), Line.from_words([word("new", 220, 90)])])
-    rooms.doubt_new(known)
-    assert rooms.doubts.len() == 1
-    assert rooms.doubts[0].contains(Pixel { x: 235, y: 100 }) && !rooms.doubts[0].contains(Pixel { x: 235, y: 70 })
+    verify.property(seed: 166, trials: 40) { mut t =>
+        let s = draw_window(mut t)
+        let x = s.card.x + 20 + t.pick(100).to_i64()
+        let y = s.card.y + 20 + t.pick(60).to_i64()
+        let known = [one_word("known", x, y)]
+        let rooms = screen(s).rooms([known[0].clone(), one_word("new", x, y + 30)])
+        rooms.doubt_new(known)
+        rooms.doubts.len() == 1 && rooms.doubts[0].contains(Pixel { x: x + 15, y: y + 40 }) && !rooms.doubts[0].contains(Pixel { x: x + 15, y: y + 10 })
+    }
 }
 
 test "text inside a card gets a close look, text on the open page does not" {
-    let inside = [Line.from_words([word("one", 220, 60)]), Line.from_words([word("two", 220, 90)])]
-    let p = screen(.Some(CARD), .None)
-    let rooms = p.rooms(inside)
-    rooms.doubt_cards(p)
-    assert rooms.doubts.len() == 1
-    let plain_page = screen(.None, .None)
-    let open = plain_page.rooms(inside)
-    open.doubt_cards(plain_page)
-    assert open.doubts.is_empty()
+    verify.property(seed: 167, trials: 40) { mut t =>
+        let s = draw_window(mut t)
+        let x = s.card.x + 20 + t.pick(100).to_i64()
+        let y = s.card.y + 20 + t.pick(60).to_i64()
+        let lines = [one_word(draw_word(mut t), x, y), one_word(draw_word(mut t), x, y + 30)]
+        let carded = screen(s)
+        let rooms = carded.rooms(lines)
+        rooms.doubt_cards(carded)
+        let plain = open_page(s)
+        let bare = plain.rooms(lines)
+        bare.doubt_cards(plain)
+        rooms.doubts.len() == 1 && bare.doubts.is_empty()
+    }
 }
 
 test "a close look leads only when it saw clearly more letters" {
-    let at = Area { x: 0, y: 0, w: 300, h: 30 }
-    let lines: Vec<Line> = [Line.from_words([word("half", 0, 0)])]
-    let second: Vec<Line> = []
-    compared(mut lines, mut second, at, [Line.from_words([word("half a line", 0, 0)])])
-    assert text_of(blocks_of(lines)) == ["half a line"]
-    assert text_of(blocks_of(second)) == ["half"]
-    compared(mut lines, mut second, at, [Line.from_words([word("half a lime", 0, 0)])])
-    assert text_of(blocks_of(lines)) == ["half a line"]
+    verify.property(seed: 168, trials: 300) { mut t =>
+        let y = t.pick(100).to_i64()
+        let half = draw_word(mut t)
+        let whole = "$half ${draw_word(mut t)}"
+        let at = Area { x: 0, y, w: 300, h: 30 }
+        let lines: Vec<Line> = [one_word(half, 0, y)]
+        let second: Vec<Line> = []
+        compared(mut lines, mut second, at, [one_word(whole, 0, 0)])
+        let leads = text_of(blocks_of(lines)) == [whole.clone()] && text_of(blocks_of(second)) == [half]
+        compared(mut lines, mut second, at, [one_word("${whole[..whole.len() - 1]}x", 0, 0)])
+        leads && text_of(blocks_of(lines)) == [whole]
+    }
 }
 
-test "a heading above a card does not join the code inside it" {
-    let lines = [Line.from_words([word("Shared by Dana", 200, 12)]), Line.from_words([word("total", 220, 60)]), Line.from_words([word("rows", 260, 90)]), Line.from_words([word("sum()", 260, 120)]), Line.from_words([word("last", 220, 150)]), Line.from_words([word("under it", 200, 206)])]
-    assert blocks_of(lines).len() == 1
-    assert text_of(blocks_of(screen(.Some(CARD), .None).rooms(lines).lines)) == ["Shared by Dana", "total\n    rows\n    sum()\nlast", "under it"]
+test "a heading above a card and a line under it do not join the code inside it" {
+    verify.property(seed: 169, trials: 40) { mut t =>
+        let s = draw_window(mut t)
+        let c = s.card
+        let lines: Vec<Line> = [one_word("Shared by Dana", c.x, c.y - 28), one_word("total", c.x + 20, c.y + 20), one_word("rows", c.x + 60, c.y + 50), one_word("sum()", c.x + 60, c.y + 80), one_word("last", c.x + 20, c.y + 110), one_word("under it", c.x, c.bottom() + 6)]
+        shuffle(mut t, mut lines)
+        blocks_of(lines).len() == 1 && text_of(blocks_of(screen(s).rooms(lines).lines)) == ["Shared by Dana", "total\n    rows\n    sum()\nlast", "under it"]
+    }
 }
 
 test "lines beside a card stay together" {
-    let beside = [Line.from_words([word("one", 100, 10)]), Line.from_words([word("two", 100, 50)]), Line.from_words([word("three", 100, 90)])]
-    assert blocks_of(screen(.Some(CARD), .None).rooms(beside).lines).len() == 1
+    verify.property(seed: 170, trials: 40) { mut t =>
+        let s = draw_window(mut t)
+        let x = s.card.x - 110 + t.pick(40).to_i64()
+        let y = s.card.y - 30 + t.pick(90).to_i64()
+        blocks_of(screen(s).rooms([one_word("one", x, y), one_word("two", x, y + 40), one_word("three", x, y + 80)]).lines).len() == 1
+    }
 }
 
 test "a marked row inside a card stays with its neighbours" {
-    let p = screen(.Some(CARD), .None)
-    for y in 86..114i64 { for x in CARD.x..CARD.right() { for c in 0..4u64 { p.rgba[offset_of(p, x, y) + c] = 60 } } }
-    let marked = [Line.from_words([word("one", 220, 60)]), Line.from_words([word("two", 220, 90)]), Line.from_words([word("three", 220, 120)])]
-    assert blocks_of(p.rooms(marked).lines).len() == 1
+    verify.property(seed: 171, trials: 40) { mut t =>
+        let s = draw_window(mut t)
+        let c = s.card
+        let p = screen(s)
+        let y = c.y + 20 + t.pick(40).to_i64()
+        let mark: u8 = if s.plate > 128 { 205 } else { 60 }
+        paint(mut p, Area { x: c.x, y: y + 26, w: c.w, h: 28 }, mark, mark, mark)
+        blocks_of(p.rooms([one_word(draw_word(mut t), c.x + 20, y), one_word(draw_word(mut t), c.x + 20, y + 30), one_word(draw_word(mut t), c.x + 20, y + 60)]).lines).len() == 1
+    }
 }

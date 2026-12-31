@@ -1,0 +1,28 @@
+namespace nick
+
+priv fn draw_shift(mut t: std.Tape, wide: u64, tall: u64) -> Pixel { Pixel { x: t.pick(wide).to_i64(), y: t.pick(tall).to_i64() } }
+
+priv fn slid(a: Area, by: Pixel) -> Area { Area { x: a.x + by.x, y: a.y + by.y, ..a } }
+
+priv fn slid_edge(edge: i64, by: i64) -> i64 { if edge == std.i64.MIN || edge == std.i64.MAX { edge } else { edge + by } }
+
+priv fn slid_line(l: Line, by: Pixel) -> Line {
+    let room = Room { from: slid_edge(l.room.from, by.x), to: slid_edge(l.room.to, by.x), top: slid_edge(l.room.top, by.y), bottom: slid_edge(l.room.bottom, by.y) }
+    Line { room, ..Line.from_words([Word { text: w.text.clone(), area: slid(w.area, by) } for w in l.words]) }
+}
+
+priv fn slid_lines(lines: [Line], by: Pixel) -> Vec<Line> { [slid_line(l, by) for l in lines] }
+
+priv fn shuffle<T>(mut t: std.Tape, mut xs: Vec<T>) { for i in 0..xs.len() { xs.swap(i, t.pick(xs.len())) } }
+
+priv const WORDS: [str; 12] = ["still", "moon", "little", "window", "river", "garden", "early", "willow", "title", "lantern", "artist", "kitchen"]
+
+priv fn draw_word(mut t: std.Tape) -> str { WORDS[t.pick(WORDS.len())].clone() }
+
+priv fn draw_words(mut t: std.Tape, count: u64) -> str {
+    let from = t.pick(WORDS.len())
+    let step = [1u64, 5, 7, 11][t.pick(4)]
+    std.text.join([WORDS[(from + i * step) % WORDS.len()].clone() for i in 0..count], " ")
+}
+
+priv fn draw_pixel_in(mut t: std.Tape, a: Area) -> Pixel { Pixel { x: a.x + t.pick(a.w.to_u64()).to_i64(), y: a.y + t.pick(a.h.to_u64()).to_i64() } }

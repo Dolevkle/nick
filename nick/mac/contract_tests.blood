@@ -1,0 +1,5 @@
+namespace nick.mac
+
+test "the C header is the one Blood writes, so the native code cannot disagree with it" {
+    provide { std.sys.Host } { assert std.sys.Fs.read_text(EDGE_PATH)? == edge() }
+}

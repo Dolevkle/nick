@@ -50,7 +50,7 @@ pub fn Line.from_words(move words: Vec<Word>) -> Line {
     Line { words, area, room: ANYWHERE }
 }
 
-pub fn Line.shrunk(l: Line, by: i64) -> Line {
+pub fn Line.shrunk(l: Line, by: i64) -> Line requires by >= 1 {
     let room = Room { from: l.room.from / by, to: l.room.to / by, top: l.room.top / by, bottom: l.room.bottom / by }
     Line { room, ..Line.from_words([Word { text: w.text.clone(), area: w.area.shrunk(by) } for w in l.words]) }
 }

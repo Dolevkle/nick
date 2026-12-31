@@ -2,7 +2,6 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import "tree.h"
 
-typedef enum { NodeGroup, NodeList, NodeRow, NodeCell, NodeControl, NodeLink, NodePicture, NodeText, NodeSecret } NodeRole;
 
 static const NSUInteger MOST_NODES = 4000;
 static const int DEEPEST = 80;
@@ -23,30 +22,30 @@ static int role_of(NSString *role, NSString *subrole) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     known = @{
-      @"AXStaticText" : @(NodeText),
-      @"AXImage" : @(NodePicture),
-      @"AXGroup" : @(NodeGroup),
-      @"AXHeading" : @(NodeGroup),
-      @"AXLayoutItem" : @(NodeGroup),
-      @"AXList" : @(NodeList),
-      @"AXOutline" : @(NodeList),
-      @"AXTable" : @(NodeList),
-      @"AXMenu" : @(NodeList),
-      @"AXRow" : @(NodeRow),
-      @"AXCell" : @(NodeCell),
-      @"AXLink" : @(NodeLink),
-      @"AXButton" : @(NodeControl),
-      @"AXTextField" : @(NodeControl),
-      @"AXTextArea" : @(NodeControl),
-      @"AXPopUpButton" : @(NodeControl),
-      @"AXMenuButton" : @(NodeControl),
-      @"AXMenuItem" : @(NodeControl),
-      @"AXComboBox" : @(NodeControl),
-      @"AXRadioButton" : @(NodeControl),
-      @"AXCheckBox" : @(NodeControl),
+      @"AXStaticText" : @(RoleText),
+      @"AXImage" : @(RolePicture),
+      @"AXGroup" : @(RoleGroup),
+      @"AXHeading" : @(RoleGroup),
+      @"AXLayoutItem" : @(RoleGroup),
+      @"AXList" : @(RoleList),
+      @"AXOutline" : @(RoleList),
+      @"AXTable" : @(RoleList),
+      @"AXMenu" : @(RoleList),
+      @"AXRow" : @(RoleRow),
+      @"AXCell" : @(RoleCell),
+      @"AXLink" : @(RoleLink),
+      @"AXButton" : @(RoleControl),
+      @"AXTextField" : @(RoleControl),
+      @"AXTextArea" : @(RoleControl),
+      @"AXPopUpButton" : @(RoleControl),
+      @"AXMenuButton" : @(RoleControl),
+      @"AXMenuItem" : @(RoleControl),
+      @"AXComboBox" : @(RoleControl),
+      @"AXRadioButton" : @(RoleControl),
+      @"AXCheckBox" : @(RoleControl),
     };
   });
-  if ([subrole isEqualToString:@"AXSecureTextField"]) return NodeSecret;
+  if ([subrole isEqualToString:@"AXSecureTextField"]) return RoleSecret;
   NSNumber *found = known[role];
   return found ? found.intValue : -1;
 }
@@ -68,7 +67,7 @@ static void read_node(AXUIElementRef element, int depth, CGRect clip, double unt
   NSString *role = [said[0] isKindOfClass:NSString.class] ? said[0] : @"", *subrole = [said[1] isKindOfClass:NSString.class] ? said[1] : @"";
   int known = role_of(role, subrole);
   if (!is_empty && known >= 0) [out appendBytes:&(Found){.seen = seen, .role = known, .depth = depth} length:sizeof(Found)];
-  if (known == NodeSecret || [role isEqualToString:@"AXColumn"] || [role isEqualToString:@"AXMenuBar"]) return;
+  if (known == RoleSecret || [role isEqualToString:@"AXColumn"] || [role isEqualToString:@"AXMenuBar"]) return;
   BOOL is_holding = [role isEqualToString:@"AXScrollArea"] || [role isEqualToString:@"AXWebArea"];
   NSArray *inner = [said[4] isKindOfClass:NSArray.class] && [said[4] count] ? said[4] : [said[3] isKindOfClass:NSArray.class] ? said[3] : @[];
   for (id child in inner)
@@ -106,13 +105,13 @@ static NSDictionary<NSNumber *, NSData *> *windows_of(pid_t pid, NSArray<NSDicti
   return found;
 }
 
-static BOOL is_curtain(CGRect frame, const NickDisplay *displays, size_t count) {
+static BOOL is_curtain(CGRect frame, const Place *displays, size_t count) {
   for (size_t i = 0; i < count; i++)
     if (CGRectContainsRect(CGRectInset(frame, -1, -1), CGRectMake(displays[i].x, displays[i].y, displays[i].width, displays[i].height))) return YES;
   return NO;
 }
 
-static NSArray<NSDictionary *> *windows_on_screen(pid_t own, const NickDisplay *displays, size_t count) {
+static NSArray<NSDictionary *> *windows_on_screen(pid_t own, const Place *displays, size_t count) {
   NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
   NSMutableArray *kept = [NSMutableArray new];
   for (NSDictionary *window in all) {
@@ -134,7 +133,7 @@ static BOOL is_hidden(CGRect seen, NSArray<NSDictionary *> *windows, NSUInteger 
   return NO;
 }
 
-NSArray<NSData *> *nick_read_trees(const NickDisplay *displays, size_t count, pid_t own) {
+NSArray<NSData *> *nick_read_trees(const Place *displays, size_t count, pid_t own) {
   NSMutableArray<NSMutableData *> *out = [NSMutableArray new];
   for (size_t i = 0; i < count; i++) [out addObject:[NSMutableData new]];
   NSArray<NSDictionary *> *windows = windows_on_screen(own, displays, count);

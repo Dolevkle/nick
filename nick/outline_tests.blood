@@ -24,43 +24,70 @@ test "an outline is one closed loop of even steps around the area" {
 }
 
 test "outward points away from the area on every side" {
-    let o = Outline.around(100.0, 100.0, 400.0, 200.0, 7.0)
-    let middle = o.middle()
-    assert is_near(middle.x, 300.0, 2.0) && is_near(middle.y, 200.0, 2.0)
-    for i in 0..32u64 {
-        let seat = i.to_f32() / 32.0
-        let at = o.at(seat)
-        let away = o.outward(seat)
-        assert (at.x - middle.x) * away.x + (at.y - middle.y) * away.y > 0.0
+    verify.property(seed: 82, trials: 200) { mut t =>
+        let a = draw_ring(mut t, (20, 900), (16, 500))
+        let o = ring_of(a)
+        let middle = o.middle()
+        if !is_near(middle.x, a.x + a.w / 2.0, 2.0) || !is_near(middle.y, a.y + a.h / 2.0, 2.0) { return false }
+        for i in 0..32u64 {
+            let seat = i.to_f32() / 32.0
+            let at = o.at(seat)
+            let away = o.outward(seat)
+            if (at.x - middle.x) * away.x + (at.y - middle.y) * away.y <= 0.0 { return false }
+        }
+        true
     }
 }
 
 test "a disc traced from its mask has the disc's length and stays outside it" {
-    let disc = Shape { width: 60, height: 60, alpha: [] }
-    for y in 0..60i64 { for x in 0..60i64 { disc.alpha.push(if (x - 30) * (x - 30) + (y - 30) * (y - 30) <= 400 { 255 } else { 0 }) } }
-    let o = Outline.from_shape(disc).grown(2.0, 100.0, 50.0, 6.0)
-    for s in o.spots() {
-        let dx = s.x - 161.0
-        let dy = s.y - 111.0
-        let far = std.f32.sqrt(dx * dx + dy * dy)
-        assert far > 40.0 && far < 52.0
+    verify.property(seed: 83, trials: 40) { mut t =>
+        let r = 8 + t.pick(20).to_i64()
+        let grown = 1 + t.pick(3).to_i64()
+        let by = draw_shift(mut t, 500, 500)
+        let disc = Shape { width: 60, height: 60, alpha: [] }
+        for y in 0..60i64 { for x in 0..60i64 { disc.alpha.push(if (x - 30) * (x - 30) + (y - 30) * (y - 30) <= r * r { 255 } else { 0 }) } }
+        let o = Outline.from_shape(disc).grown(grown.to_f32(), by.x.to_f32(), by.y.to_f32(), 6.0)
+        let edge = (r * grown).to_f32()
+        let centre = 30.5 * grown.to_f32()
+        for s in o.spots() {
+            let far = distance(s, Spot { x: by.x.to_f32() + centre, y: by.y.to_f32() + centre })
+            if far <= edge || far >= edge + 12.0 { return false }
+        }
+        true
     }
 }
 
-test "an empty or single pixel mask still gives a usable outline" {
-    let none = Outline.from_shape(Shape { width: 0, height: 0, alpha: [] })
-    assert none.spots().len() == OUTLINE_SPOTS
-    let dot = Outline.from_shape(Shape { width: 1, height: 1, alpha: [255] }).grown(4.0, 0.0, 0.0, 6.0)
-    assert dot.spots().len() == OUTLINE_SPOTS
-    for s in dot.spots() { assert std.f32.is_finite(s.x) && std.f32.is_finite(s.y) }
+test "any mask, even an empty one or a single pixel, gives a usable outline" {
+    verify.property(seed: 84, trials: 200) { mut t =>
+        let width = t.pick(5).to_i64()
+        let height = t.pick(5).to_i64()
+        let alpha: Vec<u8> = [[0u8, 100, 255][t.pick(3)] for _ in 0..width * height]
+        let o = Outline.from_shape(Shape { width, height, alpha }).grown(1.0 + t.pick(4).to_f32(), 0.0, 0.0, 6.0)
+        if o.spots().len() != OUTLINE_SPOTS { return false }
+        for s in o.spots() { if !std.f32.is_finite(s.x) || !std.f32.is_finite(s.y) { return false } }
+        true
+    }
 }
 
 test "a ring around a sentence follows its rows and leaves out what is before and after it" {
-    let rows = [Spread { x: 300.0, y: 100.0, w: 200.0, h: 20.0 }, Spread { x: 100.0, y: 130.0, w: 400.0, h: 20.0 }, Spread { x: 100.0, y: 160.0, w: 90.0, h: 20.0 }]
-    let o = Outline.around_rows(rows, 7.0)
-    for s in o.spots() {
-        for r in rows { assert !(s.x > r.x && s.x < r.x + r.w && s.y > r.y && s.y < r.y + r.h) }
-        assert !(s.x < 290.0 && s.y < 122.0) && !(s.x > 200.0 && s.y > 158.0)
+    verify.property(seed: 85, trials: 200) { mut t =>
+        let x = t.pick(600).to_f32()
+        let y = t.pick(600).to_f32()
+        let pitch = 28.0 + t.pick(8).to_f32()
+        let start = 120.0 + t.pick(150).to_f32()
+        let end = 60.0 + t.pick(200).to_f32()
+        let rows = [Spread { x: x + start, y, w: 400.0 - start, h: 20.0 }, Spread { x, y: y + pitch, w: 400.0, h: 20.0 }, Spread { x, y: y + pitch * 2.0, w: end, h: 20.0 }]
+        for s in Outline.around_rows(rows, 7.0).spots() {
+            for r in rows { if s.x > r.x && s.x < r.x + r.w && s.y > r.y && s.y < r.y + r.h { return false } }
+            if s.x < x + start - 10.0 && s.y < y + 20.0 || s.x > x + end + 10.0 && s.y > y + pitch * 2.0 { return false }
+        }
+        true
     }
-    assert is_near(o.thin(), 94.0, 2.0)
+}
+
+test "the thickness of a ring follows its thinnest side" {
+    verify.property(seed: 86, trials: 100) { mut t =>
+        let a = draw_ring(mut t, (100, 900), (16, 90))
+        is_near(ring_of(a).thin(), a.h + 14.0, 3.0)
+    }
 }

@@ -40,55 +40,42 @@ priv fn card_with(lines: [Line], nodes: [Node], box: Area, mut p: Picture) -> Pa
     with_things_on(p, lines, nodes)
 }
 
-priv fn sweep(page: Page, p: Picture, box: Area, pieces: [str], hot: [Area]) -> Vec<str> {
-    let out: Vec<str> = []
-    for size in SIZES {
-        let is_told = false
-        let is_seen = false
-        for y in box.y / 6..box.bottom() / 6 { for x in box.x / 12..box.right() / 12 {
-            if is_told && is_seen { continue }
-            let at = Pixel { x: x * 12 + 1, y: y * 6 + 1 }
-            let .Some(item) = page.pick(page.items(), size, at, 0) else { continue }
-            let .Some(g) = sent(page, item, p) else { continue }
-            let text = told_by(g)
-            for s in pieces { if !is_told && text.contains(s) {
-                is_told = true
-                out.push("$size ${item.kind} at ${at.x},${at.y} text: ${text.replace("\n", "/").replace("\t", "|")}")
-            } }
-            for a in hot { if !is_seen && shows_ink(g, item, a) {
-                is_seen = true
-                out.push("$size ${item.kind} at ${at.x},${at.y} pixels of ${a.x},${a.y}")
-            } }
-        } }
+priv fn is_kept(mut t: std.Tape, page: Page, p: Picture, box: Area, pieces: [str], hot: [Area]) -> bool {
+    let checked: Vec<Item> = []
+    for size in SIZES { for _ in 0..24u64 {
+        let .Some(item) = page.pick(page.items(), size, draw_pixel_in(mut t, box), 0) else { continue }
+        if checked.contains(item) { continue }
+        checked.push(item)
+        let .Some(g) = sent(page, item, p) else { continue }
+        let text = told_by(g)
+        for s in pieces { if text.contains(s) { return false } }
+        for a in hot { if shows_ink(g, item, a) { return false } }
+    } }
+    true
+}
+
+priv fn draw_half(mut t: std.Tape) -> (str, str, str) {
+    if t.bool() {
+        let digits = draw_card(mut t)
+        while digits.len() != 16 { digits = draw_card(mut t) }
+        let card = printed(digits, " ")
+        return (card[..9].clone(), card[10..].clone(), card[card.len() - 4..].clone())
     }
-    out
+    ("${draw_word(mut t)}@", "example.com", "example")
 }
 
-priv fn split_page(a: str, b: str, bx: i64, by: i64, mut p: Picture) -> (Page, Vec<Area>) {
-    let lines = [row(120, 110, a), row(bx, by, b)]
-    let hot = [l.area for l in lines]
-    (card_with(lines, [], Area { x: 100, y: 100, w: 560, h: 140 }, mut p), hot)
-}
-
-test "a card number split across a wide gap in one row is hidden at every size" {
-    let p = paper()
-    let (page, hot) = split_page("4111 1111", "1111 1111", 450, 110, mut p)
-    let found = sweep(page, p, Area { x: 100, y: 100, w: 560, h: 110 }, ["1111"], hot)
-    assert found.is_empty()
-}
-
-test "a card number split over two far lines is hidden at every size" {
-    let p = paper()
-    let (page, hot) = split_page("4111 1111", "1111 1111", 120, 200, mut p)
-    let found = sweep(page, p, Area { x: 100, y: 100, w: 560, h: 110 }, ["1111"], hot)
-    assert found.is_empty()
-}
-
-test "an address split across a wide gap is hidden at every size" {
-    let p = paper()
-    let (page, hot) = split_page("jane@", "example.com", 450, 110, mut p)
-    let found = sweep(page, p, Area { x: 100, y: 100, w: 560, h: 110 }, ["jane", "example"], hot)
-    assert found.is_empty()
+test "a private detail split across a wide gap or over two far lines is hidden at every size" {
+    verify.property(seed: 902, trials: 8) { mut t =>
+        let half = draw_half(mut t)
+        let is_beside = t.bool() || half.1 == "example.com"
+        let by = draw_shift(mut t, 60, 60)
+        let far = if is_beside { Pixel { x: 250 + t.pick(100).to_i64(), y: 0 } } else { Pixel { x: 0, y: 80 + t.pick(20).to_i64() } }
+        let p = Picture.blank(660, 220)
+        paint(mut p, p.bounds(), 250, 250, 250)
+        let lines = slid_lines([row(30, 20, half.0), row(30 + far.x, 20 + far.y, half.1)], by)
+        let page = card_with(lines, [], slid(Area { x: 10, y: 10, w: 560, h: 140 }, by), mut p)
+        is_kept(mut t, page, p, slid(Area { x: 10, y: 10, w: 560, h: 110 }, by), [half.2, half.0], [l.area for l in lines])
+    }
 }
 
 priv fn grid_at(x: i64, y: i64, wide: i64, tall: i64, texts: [[str; 2]; 2], mut lines: Vec<Line>) -> Vec<Cell> {
@@ -110,76 +97,81 @@ priv fn tables_page(lines: [Line], tables: [Vec<Cell>], nodes: [Node], box: Area
     page.with_things(Things.read(page, shapes_in(p, 1), page.passages(p, nodes), nodes, SCREEN, 1))
 }
 
-test "a card number split between two tables is hidden at every size" {
+priv fn painted_table(lines: [Line], tables: [Vec<Cell>], nodes: [Node], box: Area) -> (Page, Picture) {
     let p = paper()
-    let lines: Vec<Line> = []
-    let one = grid_at(110, 110, 130, 34, [["Lantern", "oil"], ["pay", "4111 1111"]], mut lines)
-    let two = grid_at(400, 110, 130, 34, [["River", "wick"], ["1111 1111", "ok"]], mut lines)
-    let box = Area { x: 100, y: 100, w: 580, h: 90 }
-    let page = tables_page(lines, [one, two], [], box, mut p)
-    assert [i for i in page.items() if i.kind == .Table].len() == 2
-    let found = sweep(page, p, box, ["1111"], [lines[3].area, lines[6].area])
-    assert found.is_empty()
+    let page = tables_page(lines, tables, nodes, box, mut p)
+    (page, p)
+}
+
+test "a card number split between two tables is hidden at every size, also when it lies in four cells" {
+    verify.property(seed: 903, trials: 5) { mut t =>
+        let half = draw_half(mut t)
+        while half.1 == "example.com" { half = draw_half(mut t) }
+        let is_in_four = t.bool()
+        let one_part: Vec<str> = if is_in_four { half.0.split(" ") } else { "pay|${half.0}".split("|") }
+        let two_part: Vec<str> = if is_in_four { half.1.split(" ") } else { "${half.1}|ok".split("|") }
+        let gap = 14 + t.pick(30).to_i64()
+        let lines: Vec<Line> = []
+        let one = grid_at(110, 110, 130, 34, [["Lantern", "oil"], [one_part[0].clone(), one_part[1].clone()]], mut lines)
+        let two = grid_at(370 + gap, 110, 130, 34, [["River", "wick"], [two_part[0].clone(), two_part[1].clone()]], mut lines)
+        let box = Area { x: 100, y: 100, w: 580, h: 90 }
+        let (page, p) = painted_table(lines, [one, two], [], box)
+        if [i for i in page.items() if i.kind == .Table].len() != 2 { return false }
+        let .Some(whole) = sent(page, Item { id: 0, kind: .Thing, area: box }, p) else { return false }
+        if digits_in(std.bytes.of_str(told_by(whole))).len() > 0 { return false }
+        is_in_four || is_kept(mut t, page, p, box, [half.2, half.0], [lines[3].area, lines[6].area])
+    }
 }
 
 test "a card number split down a table column is hidden at every size" {
-    let p = paper()
-    let lines: Vec<Line> = []
-    let one = grid_at(110, 110, 160, 90, [["pay", "4111 1111"], ["from", "1111 1111"]], mut lines)
-    lines = [l.clone() for l in lines if !l.area.is_empty() && !l.words[0].text.is_empty()]
-    let box = Area { x: 100, y: 100, w: 400, h: 200 }
-    let page = tables_page(lines, [one], [], box, mut p)
-    assert [i for i in page.items() if i.kind == .Table].len() == 1
-    let found = sweep(page, p, box, ["1111"], [lines[1].area, lines[3].area])
-    assert found.is_empty()
+    verify.property(seed: 904, trials: 5) { mut t =>
+        let half = draw_half(mut t)
+        while half.1 == "example.com" { half = draw_half(mut t) }
+        let lines: Vec<Line> = []
+        let one = grid_at(110, 110, 150 + t.pick(30).to_i64(), 70 + t.pick(30).to_i64(), [["pay", half.0.clone()], ["from", half.1.clone()]], mut lines)
+        let box = Area { x: 100, y: 100, w: 400, h: 220 }
+        let hidden = Page.read(FRAME, [], [], [one.clone()]).secrets()
+        if !is_covered_by(hidden.areas(), one[1].area) || !is_covered_by(hidden.areas(), one[3].area) { return false }
+        let (page, p) = painted_table(lines, [one], [], box)
+        [i for i in page.items() if i.kind == .Table].len() == 1 && is_kept(mut t, page, p, box, [half.2, half.0], [lines[1].area, lines[3].area])
+    }
 }
 
 test "a password beside an address in one cell is hidden" {
-    let p = paper()
-    let lines: Vec<Line> = []
-    let one = grid_at(110, 110, 300, 34, [["Lantern", "oil"], ["jane@example.com hunter22", "ok"]], mut lines)
-    let box = Area { x: 100, y: 100, w: 640, h: 90 }
-    let field = Area { x: lines[2].area.x - 4, y: lines[2].area.y - 3, w: lines[2].area.w + 8, h: 26 }
-    let page = tables_page(lines, [one], [node(.Secret, 2, field.x, field.y, field.w, field.h)], box, mut p)
-    assert [i for i in page.items() if i.kind == .Table].len() == 1
-    let found = sweep(page, p, box, ["hunter"], [lines[2].words[1].area])
-    assert found.is_empty()
-}
-
-priv fn form(is_plated: bool, mut p: Picture) -> (Page, Area) {
-    let box = Area { x: 100, y: 100, w: 400, h: 150 }
-    let field = Area { x: 120, y: 190, w: 300, h: 36 }
-    paint(mut p, box, 230, 240, 255)
-    let lines = [row(120, 112, "Sign in"), row(120, 150, "Password"), row(130, 198, "hunter22")]
-    for l in lines { for w in l.words { paint(mut p, w.area, if is_private(w.text) { 201 } else { 1 }, 2, 3) } }
-    if is_plated {
-        paint(mut p, field, 255, 255, 255)
-        for w in lines[2].words { paint(mut p, w.area, 201, 2, 3) }
+    verify.property(seed: 905, trials: 5) { mut t =>
+        let lines: Vec<Line> = []
+        let one = grid_at(110, 110, 300, 34, [["Lantern", "oil"], ["${draw_word(mut t)}@example.com hunter${t.pick(90) + 10}", "ok"]], mut lines)
+        let box = Area { x: 100, y: 100, w: 640, h: 90 }
+        let a = lines[2].area
+        let (page, p) = painted_table(lines, [one], [node(.Secret, 2, a.x - 4, a.y - 3, a.w + 8, 26)], box)
+        [i for i in page.items() if i.kind == .Table].len() == 1 && is_kept(mut t, page, p, box, ["hunter"], [lines[2].words[1].area])
     }
-    (with_things_on(p, lines, [node(.Secret, 2, field.x, field.y, field.w, field.h)]), field)
 }
 
 test "a password field is picked at no size, from inside or outside" {
-    let out: Vec<str> = []
-    for is_plated in [false, true] {
-        let p = paper()
-        let (page, field) = form(is_plated, mut p)
-        for size in SIZES {
-            let inside = false
-            let outside = false
-            for y in 17..42i64 { for x in 9..42i64 {
-                let at = Pixel { x: x * 12 + 1, y: y * 6 + 1 }
-                let .Some(item) = page.pick(page.items(), size, at, 0) else { continue }
-                if sent(page, item, p) is .Some(g) && (told_by(g).contains("hunter") || shows_ink(g, item, row(130, 198, "hunter22").area)) { out.push("LEAK $size ${at.x},${at.y}") }
-                let is_in = field.contains(at)
-                if is_in && !inside || !is_in && !outside && mostly_holds(field, item.area) {
-                    if is_in { inside = true } else { outside = true }
-                    out.push("plate=$is_plated $size ${item.kind} at ${at.x},${at.y} in field=$is_in picks ${item.area}")
-                }
-            } }
-        }
+    verify.property(seed: 906, trials: 12) { mut t =>
+        let p = Picture.blank(560, 300)
+        paint(mut p, p.bounds(), 250, 250, 250)
+        let by = draw_shift(mut t, 120, 100)
+        let is_plated = t.bool()
+        let is_filled = t.bool()
+        let box = slid(Area { x: 10, y: 10, w: 400, h: 150 }, by)
+        let field = slid(Area { x: 30, y: 100, w: 260 + t.pick(60).to_i64(), h: 30 + t.pick(10).to_i64() }, by)
+        paint(mut p, box, 230, 240, 255)
+        if is_plated { paint(mut p, field, 255, 255, 255) }
+        let lines = slid_lines([row(30, 22, "Sign in"), row(30, 60, "Password"), row(40, 108, "hunter22")], by)
+        if !is_filled { lines.truncate(2) }
+        for l in lines { for w in l.words { paint(mut p, w.area, if is_private(w.text) { 201 } else { 1 }, 2, 3) } }
+        let page = with_things_on(p, lines, [node(.Secret, 2, field.x, field.y, field.w, field.h)])
+        for size in SIZES { for i in 0..24u64 {
+            let is_in = i % 2 == 0
+            let at = draw_pixel_in(mut t, if is_in { field } else { box })
+            let .Some(item) = page.pick(page.items(), size, at, 0) else { continue }
+            if is_filled && sent(page, item, p) is .Some(g) && (told_by(g).contains("hunter") || shows_ink(g, item, lines[2].area)) { return false }
+            if field.contains(at) || mostly_holds(field, item.area) { return false }
+        } }
+        true
     }
-    assert out.is_empty()
 }
 
 test "no pointer position at any size gives a card number or an address" {
@@ -215,54 +207,33 @@ test "no pointer position at any size gives a card number or an address" {
     }
 }
 
-test "half a card number is hidden on a page without whole things" {
-    let page = page_of([row(120, 110, "4111 1111"), row(450, 110, "1111 1111")])
-    let out: Vec<str> = []
-    for size in [Size.Whole, .Paragraph, .Sentence, .Line, .Word] {
-        let .Some(item) = page.pick(page.items(), size, Pixel { x: 130, y: 118 }, 0) else { continue }
-        let .Some(g) = sent(page, item, paper()) else { continue }
-        if digits_in(std.bytes.of_str(told_by(g))).len() > 0 { out.push("$size ${item.kind}: ${told_by(g)}") }
+test "half a card number is hidden on a page without whole things, however far apart its rows are" {
+    verify.property(seed: 907, trials: 200) { mut t =>
+        let half = draw_half(mut t)
+        if half.1 == "example.com" { return true }
+        let is_beside = t.bool()
+        let lines = [row(120, 110, half.0), if is_beside { row(350 + t.pick(200).to_i64(), 110, half.1) } else { row(120, 200 + t.pick(200).to_i64(), half.1) }]
+        let page = page_of(lines)
+        for size in SIZES { for l in lines {
+            let .Some(item) = page.pick(page.items(), size, draw_pixel_in(mut t, l.area), 0) else { continue }
+            if item.kind != .Text { continue }
+            let .Some(g) = Grab.from_block(page, item.id.to_u64(), item.part) else { continue }
+            if digits_in(std.bytes.of_str(told_by(g))).len() > 0 { return false }
+        } }
+        true
     }
-    assert out.is_empty()
-}
-
-test "an empty password field is not a part of the form around it" {
-    let p = paper()
-    let box = Area { x: 100, y: 100, w: 400, h: 150 }
-    let field = Area { x: 120, y: 190, w: 300, h: 36 }
-    paint(mut p, box, 230, 240, 255)
-    let lines = [row(120, 112, "Sign in"), row(120, 150, "Password")]
-    for l in lines { for w in l.words { paint(mut p, w.area, 1, 2, 3) } }
-    paint(mut p, field, 255, 255, 255)
-    let page = with_things_on(p, lines, [node(.Secret, 2, field.x, field.y, field.w, field.h)])
-    assert picked(page, .Part, 200, 200).is_none()
-    let item = picked(page, .Part, 440, 220).get()?
-    assert !is_same_box(item.area, field, 4)
-}
-
-test "a card number in four cells of two tables is hidden when both are taken" {
-    let p = paper()
-    let lines: Vec<Line> = []
-    let one = grid_at(110, 110, 130, 34, [["Lantern", "oil"], ["4111", "1111"]], mut lines)
-    let two = grid_at(400, 110, 130, 34, [["River", "wick"], ["1111", "1111"]], mut lines)
-    let box = Area { x: 100, y: 100, w: 580, h: 90 }
-    let page = tables_page(lines, [one, two], [], box, mut p)
-    assert [i for i in page.items() if i.kind == .Table].len() == 2
-    let g = sent(page, Item { id: 0, kind: .Thing, area: box }, p).get()?
-    assert !told_by(g).contains("1111")
 }
 
 test "a card number over three far lines is hidden when the whole thing is copied" {
-    let p = paper()
-    let page = card_with([row(120, 110, "4111 1111"), row(120, 260, "1111"), row(120, 410, "1111")], [], Area { x: 100, y: 100, w: 560, h: 360 }, mut p)
-    let g = sent(page, Item { id: 0, kind: .Thing, area: Area { x: 100, y: 100, w: 560, h: 360 } }, p).get()?
-    assert !told_by(g).contains("1111") && told_by(g).contains(HIDDEN)
-}
-
-test "half a card number that only the table reading saw is hidden" {
-    let lines: Vec<Line> = []
-    let cells = grid_at(110, 110, 160, 90, [["pay", "4111 1111"], ["from", "1111 1111"]], mut lines)
-    let page = Page.read(FRAME, [], [], [cells.clone()])
-    let hidden = page.secrets()
-    assert is_covered_by(hidden.areas(), cells[1].area) && is_covered_by(hidden.areas(), cells[3].area)
+    verify.property(seed: 908, trials: 12) { mut t =>
+        let half = draw_half(mut t)
+        while half.1 == "example.com" { half = draw_half(mut t) }
+        let last = half.1.split(" ")
+        let pitch = 60 + t.pick(100).to_i64()
+        let box = Area { x: 100, y: 100, w: 560, h: 40 + pitch * 2 }
+        let p = paper()
+        let page = card_with([row(120, 110, half.0), row(120, 110 + pitch, last[0]), row(120, 110 + pitch * 2, last[1])], [], box, mut p)
+        let .Some(g) = sent(page, Item { id: 0, kind: .Thing, area: box }, p) else { return false }
+        digits_in(std.bytes.of_str(told_by(g))).len() == 0 && told_by(g).contains(HIDDEN)
+    }
 }

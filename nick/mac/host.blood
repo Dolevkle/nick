@@ -1,6 +1,6 @@
 namespace nick.mac
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(abi.C, Copy)
 pub struct Place {
     pub id: u32
     pub padding: u32
@@ -11,6 +11,7 @@ pub struct Place {
     pub scale: f64
 }
 
+@derive(abi.C)
 pub shareable extern service Mac {
     fn start() = "nick_start"
     fn run() = "nick_run"
