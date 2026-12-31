@@ -16,6 +16,7 @@ extern void nick_read_page(CGImageRef image, void *context, NickPageDone done);
 static const NSUInteger RIGHT_OPTION = 0x40;
 static const double PULL_POINTS = 4, HANG_SECONDS = 3, COOL_SECONDS = 20, SCROLL_POINTS = 24, LONGEST_CAPTURE_SECONDS = 1.5, KEYS_SECONDS = 0.25, APPROVAL_SECONDS = 2;
 static const int64_t SHARP_SCALE = 2;
+static const CGFloat MENU_ICON_SIDE = 20;
 static const NSUInteger OTHER_KEYS = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagShift;
 static const unsigned short ESCAPE = 53, ARROW_DOWN = 125, ARROW_UP = 126, FIRST_MODIFIER = 54, LAST_MODIFIER = 63;
 
@@ -1404,14 +1405,18 @@ bool nick_lift(void) {
   return answer;
 }
 
-static void nick_say_now(const char *title, const char *line) {
+static void nick_say_now(const char *line) {
   if (!host->status) return;
-  host->status.button.title = @(title);
+  NSImage *icon = [[NSImage imageNamed:NSImageNameApplicationIcon] copy];
+  icon.size = NSMakeSize(MENU_ICON_SIDE, MENU_ICON_SIDE);
+  icon.accessibilityDescription = @"Nick";
+  host->status.button.image = icon;
+  host->status.button.imagePosition = NSImageOnly;
   host->note.title = @(line);
 }
 
-void nick_say(const char *title, const char *line) {
-  on_main(^{ nick_say_now(title, line); });
+void nick_say(const char *line) {
+  on_main(^{ nick_say_now(line); });
 }
 
 uint64_t nick_wall_ms(void) { return (uint64_t)(NSDate.date.timeIntervalSince1970 * 1000); }

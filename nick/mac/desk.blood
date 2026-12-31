@@ -209,7 +209,7 @@ pub fn Desk.handle(mut d: Desk, e: Happening, post: Post) needs { Mac, std.sys.F
             }
         }
         .Ready => {
-            Mac.say(c"🩸", c"Ready")
+            Mac.say(c"Ready")
             if !d.session.is_covering() { d.float(if Mac.may_look() { .Welcome } else { .NotAllowed }, e)? }
         }
         .Cooled => d.tidy(e.turn)
@@ -312,7 +312,7 @@ priv fn Desk.note(mut d: Desk, n: nick.Note) needs { Mac } {
 priv fn Desk.save_notes(mut d: Desk) needs { Mac, std.sys.Fs } {
     if d.notes.is_empty() { return }
     let .Some(path) = d.log.clone() else { return }
-    if (try append(path, d.notes)) is .Err(_) { Mac.say(c"🩸", c"The timing log could not be written") }
+    if (try append(path, d.notes)) is .Err(_) { Mac.say(c"The timing log could not be written") }
     d.notes = ""
 }
 

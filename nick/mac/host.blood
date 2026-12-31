@@ -55,5 +55,5 @@ pub shareable extern service Mac {
     fn hint(line: std.ffi.CStr, x: f64, y: f64, seconds: f64, asks_permission: bool) = "nick_hint"
     fn held() -> u32 = "nick_held"
     fn outline(spots: [f32]) = "nick_outline"
-    fn say(title: std.ffi.CStr, line: std.ffi.CStr) = "nick_say"
+    fn say(line: std.ffi.CStr) = "nick_say"
 }
