@@ -62,7 +62,7 @@ priv fn Post.finish(p: Post, job: Job) needs { Mac, std.tasks.Tasks } {
             .Grouped { page: grouped(page, picture, place, nodes_on(page.frame().display)), reads }
         }
         .Read { frame, place, pass } => {
-            let .Some(seen) = see(frame.display, place, pass == .Quick) else { return }
+            let .Some(seen) = see(frame.display, place, pass) else { return }
             let nodes = nodes_on(frame.display)
             let page = grouped(nick.Page.read(frame, seen.first, seen.lines, seen.tables), seen.picture, place, nodes)
             .Page { page, figures: if pass == .Quick { figures_on(page, seen.picture, place) } else { [] }, pass, knows_layout: !nodes.is_empty() }
@@ -108,7 +108,7 @@ priv fn figures_on(page: nick.Page, picture: nick.Picture, place: Place) -> Vec<
     out
 }
 
-pub fn see(display: u32, place: Place, is_first: bool) -> Option<Seen> needs { Mac, std.tasks.Tasks } {
+pub fn see(display: u32, place: Place, pass: nick.Pass) -> Option<Seen> needs { Mac, std.tasks.Tasks } {
     let growth = place.shown().growth()
     let picture = whole_picture(display, place.shown().frame(), growth)?
     let no_marks: Vec<i32> = []
@@ -123,7 +123,7 @@ pub fn see(display: u32, place: Place, is_first: bool) -> Option<Seen> needs { M
     for a in reading.turned { rooms.doubt(nick.Area { x: a.x - a.h / 4, y: a.y - a.h / 4, w: a.w + a.h / 2, h: a.h * 3 / 2 }) }
     let first = look_for_addresses(picture, look_again(picture, rooms))
     let second: Vec<nick.Line> = []
-    if !is_first {
+    if pass == .Close {
         let cards = picture.rooms(first)
         cards.doubt_cards(picture)
         let places = cards.doubts[..std.num.min(cards.doubts.len(), MOST_LOOKS)]

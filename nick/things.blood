@@ -11,6 +11,23 @@ priv struct Plot {
     top: i64
     right: i64
     bottom: i64
+    size: i64
+}
+
+priv fn Plot.empty(across: i64, down: i64) -> Plot { Plot { left: across, top: down, right: 0, bottom: 0, size: 0 } }
+
+priv fn Plot.grow(mut p: Plot, x: i64, y: i64) {
+    p.left = std.num.min(p.left, x)
+    p.top = std.num.min(p.top, y)
+    p.right = std.num.max(p.right, x + 1)
+    p.bottom = std.num.max(p.bottom, y + 1)
+    p.size += 1
+}
+
+priv fn beside_cell(at: i64, across: i64, down: i64) -> [(bool, i64); 4] {
+    let x = at % across
+    let y = at / across
+    [(x > 0, at - 1), (x + 1 < across, at + 1), (y > 0, at - across), (y + 1 < down, at + across)]
 }
 
 priv struct Board {
@@ -19,7 +36,6 @@ priv struct Board {
     down: i64
     owner: Vec<u32>
     plots: Vec<Plot>
-    sizes: Vec<i64>
 }
 
 priv fn Board.of(p: Picture, step: i64) -> Board {
@@ -29,12 +45,11 @@ priv fn Board.of(p: Picture, step: i64) -> Board {
     for y in 0..down { for x in 0..across { shades.push(shade_at(p, x * step, y * step)) } }
     let owner: Vec<u32> = Vec.filled<u32>(shades.len(), 0)
     let plots: Vec<Plot> = []
-    let sizes: Vec<i64> = []
     let queue: Vec<u32> = []
     for start in 0..shades.len() {
         if owner[start] != 0 { continue }
         let id = plots.len().to_u32() + 1
-        let plot = Plot { left: across, top: down, right: 0, bottom: 0 }
+        let plot = Plot.empty(across, down)
         owner[start] = id
         queue.clear()
         queue.push(start.to_u32())
@@ -42,20 +57,17 @@ priv fn Board.of(p: Picture, step: i64) -> Board {
         while next < queue.len() {
             let at = queue[next].to_i64()
             next += 1
-            let x = at % across
-            let y = at / across
-            plot = Plot { left: std.num.min(plot.left, x), top: std.num.min(plot.top, y), right: std.num.max(plot.right, x + 1), bottom: std.num.max(plot.bottom, y + 1) }
+            plot.grow(at % across, at / across)
             let own = shades[at.to_u64()]
-            for (is_inside, to) in [(x > 0, at - 1), (x + 1 < across, at + 1), (y > 0, at - across), (y + 1 < down, at + across)] {
+            for (is_inside, to) in beside_cell(at, across, down) {
                 if !is_inside || owner[to.to_u64()] != 0 || apart(own, shades[to.to_u64()]) > SAME { continue }
                 owner[to.to_u64()] = id
                 queue.push(to.to_u32())
             }
         }
         plots.push(plot)
-        sizes.push(queue.len().to_i64())
     }
-    Board { step, across, down, owner, plots, sizes }
+    Board { step, across, down, owner, plots }
 }
 
 priv fn Board.owns(b: Board, id: u32, x: i64, y: i64) -> bool { b.owner[(y * b.across + x).to_u64()] == id }
@@ -83,7 +95,7 @@ priv fn Board.is_plate(b: Board, id: u32) -> bool {
 
 priv fn Board.is_outline(b: Board, i: u64) -> bool {
     let p = b.plots[i]
-    b.sizes[i] * 2 < (p.right - p.left) * (p.bottom - p.top)
+    p.size * 2 < (p.right - p.left) * (p.bottom - p.top)
 }
 
 priv fn Board.area(b: Board, p: Plot) -> Area {
@@ -148,15 +160,13 @@ priv fn marks_on(board: Board, is_ground: [bool], rule: MarkRule) -> Vec<Area> {
         seen[start] = true
         queue.clear()
         queue.push(start.to_u32())
-        let plot = Plot { left: board.across, top: board.down, right: 0, bottom: 0 }
+        let plot = Plot.empty(board.across, board.down)
         let next: u64 = 0
         while next < queue.len() {
             let at = queue[next].to_i64()
             next += 1
-            let x = at % board.across
-            let y = at / board.across
-            plot = Plot { left: std.num.min(plot.left, x), top: std.num.min(plot.top, y), right: std.num.max(plot.right, x + 1), bottom: std.num.max(plot.bottom, y + 1) }
-            for (is_inside, to) in [(x > 0, at - 1), (x + 1 < board.across, at + 1), (y > 0, at - board.across), (y + 1 < board.down, at + board.across)] {
+            plot.grow(at % board.across, at / board.across)
+            for (is_inside, to) in beside_cell(at, board.across, board.down) {
                 if !is_inside || seen[to.to_u64()] { continue }
                 seen[to.to_u64()] = true
                 queue.push(to.to_u32())
@@ -164,7 +174,7 @@ priv fn marks_on(board: Board, is_ground: [bool], rule: MarkRule) -> Vec<Area> {
         }
         let w = plot.right - plot.left
         let h = plot.bottom - plot.top
-        if w < rule.thinnest || h < rule.thinnest || std.num.max(w, h) < rule.least || w > LARGEST_MARK || h > LARGEST_MARK || w > h * rule.longest || h > w * rule.longest || queue.len().to_i64() * 100 < w * h * rule.full { continue }
+        if w < rule.thinnest || h < rule.thinnest || std.num.max(w, h) < rule.least || w > LARGEST_MARK || h > LARGEST_MARK || w > h * rule.longest || h > w * rule.longest || plot.size * 100 < w * h * rule.full { continue }
         out.push(board.area(plot))
     }
     out
@@ -213,6 +223,7 @@ priv enum Make {
 priv struct Box {
     area: Area
     make: Make
+    is_holder: bool = false
 }
 
 pub struct Things {
@@ -223,7 +234,6 @@ pub struct Things {
     priv icons: Vec<Area>
     priv secrets: Vec<Area>
     priv whole: Area
-    priv holding: Vec<bool>
     priv unit: i64
     priv can_see: bool
 }
@@ -515,17 +525,16 @@ pub fn Things.read(p: Page, shapes: Shapes, passages: [Area], nodes: [Node], who
     boxes.sort_by { a, b => a.area.size().cmp(b.area.size()) }
     for b in boxes { if b.make != .Text { holders.push(b.area) } }
     holders.sort_by { a, b => a.size().cmp(b.size()) }
-    let out = Things { boxes, holders, texts, passages: passages.to_vec(), icons, secrets: [n.area for n in nodes if n.role == .Secret], whole, unit, can_see: !shapes.plates.is_empty(), holding: [] }
-    out.holding = [out.is_holder(b) for b in out.boxes]
+    let out = Things { boxes, holders, texts, passages: passages.to_vec(), icons, secrets: [n.area for n in nodes if n.role == .Secret], whole, unit, can_see: !shapes.plates.is_empty() }
+    out.boxes = [Box { is_holder: out.is_holder(b), ..b } for b in out.boxes]
     out
 }
 
 priv fn Things.choice(t: Things, at: Pixel) -> Option<Box> {
     let best: Option<Box> = .None
-    for i in 0..t.boxes.len() {
-        let b = t.boxes[i]
+    for b in t.boxes {
         if !b.area.contains(at) || b.make == .Blank { continue }
-        if t.holding[i] { break }
+        if b.is_holder { break }
         best = .Some(b)
         if b.make == .Solid || b.make == .Control { break }
     }

@@ -36,13 +36,6 @@ pub fn Display.to_pixel(d: Display, p: Point) -> Pixel {
     }
 }
 
-pub fn Display.to_point(d: Display, at: Pixel) -> Point {
-    Point {
-        x: d.origin.x + (at.x.to_f64() + 0.5) / d.scale
-        y: d.origin.y + (at.y.to_f64() + 0.5) / d.scale
-    }
-}
-
 pub fn Display.frame(d: Display) -> Area {
     Area {
         x: 0

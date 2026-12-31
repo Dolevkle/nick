@@ -34,7 +34,7 @@ priv fn see_page(path: str) -> Reading needs { nick.mac.Mac, std.sys.Fs, std.mem
         nick.mac.Mac.next(mut e)
         if e.named() == .Some(.PageRead) {
             reads += 1
-            if reads == 2 && nick.mac.see(0, nick.mac.known_places()[0], false) is .Some(seen) { out = Reading { first: seen.first, lines: seen.lines, tables: seen.tables } }
+            if reads == 2 && nick.mac.see(0, nick.mac.known_places()[0], .Close) is .Some(seen) { out = Reading { first: seen.first, lines: seen.lines, tables: seen.tables } }
         }
         desk.handle(e, post)?
         post.read_waiting()
