@@ -331,6 +331,7 @@ priv fn half_read(mut t: std.Tape, words: [Word]) -> Vec<Word> {
 }
 
 test "an address in a row of code stays hidden, whatever each of two looks misses in that row" {
+    let p = stage(SCREEN.w, 260)
     verify.property(seed: 912, trials: 300) { mut t =>
         let code = draw_script(mut t, 40, 40)
         let at = t.pick(code.lines.len())
@@ -345,9 +346,9 @@ test "an address in a row of code stays hidden, whatever each of two looks misse
         if first[at].words.is_empty() { return true }
         let again = half_read(mut t, [w.clone() for w in real if !w.text.contains("@")])
         for w in real { if w.text.contains("@") { again.push(w.clone()) } }
-        let page = with_things_on(paper(), first, rooted(nodes))
-        if page.code_sheets(paper()).is_empty() { return true }
-        let all = said_at(page.with_code_read(paper(), again), .Whole, first[at].words[0].area.middle())
+        let page = with_things_on(p, first, rooted(nodes))
+        if page.code_sheets(p).is_empty() { return true }
+        let all = said_at(page.with_code_read(p, again), .Whole, first[at].words[0].area.middle())
         !all.contains("example.com") && !all.contains("jane.doe")
     }
 }

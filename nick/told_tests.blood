@@ -35,7 +35,7 @@ priv fn draw_told_table(mut t: std.Tape, is_stacked: bool, fewest: u64) -> Drawn
 
 priv fn said_at(page: Page, size: Size, at: Pixel) -> str {
     let .Some(item) = picked(page, size, at) else { return "" }
-    let .Some(g) = sent(page, item, paper()) else { return "" }
+    let .Some(g) = sent(page, item, Picture.blank(SCREEN.w, SCREEN.h)) else { return "" }
     told_by(g).trim().clone()
 }
 
