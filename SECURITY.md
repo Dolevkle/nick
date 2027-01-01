@@ -3,8 +3,8 @@
 Nick can see your screen, so please report a problem privately and not in a public issue. On GitHub, open the
 **Security** tab and choose **Report a vulnerability**.
 
-Say which commit you built, your macOS version, and how to repeat the problem. Use made-up emails and card
-numbers. Do not attach a picture of your real screen.
+Say which version you have or which commit you built, your macOS version, and how to repeat the problem. Use
+made-up emails and card numbers. Do not attach a picture of your real screen.
 
 These count as security problems:
 

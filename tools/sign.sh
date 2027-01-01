@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
 app=$1
+if [ -n "$NICK_DEVELOPER_ID" ]; then
+  codesign -s "$NICK_DEVELOPER_ID" --timestamp -o runtime -f "$app"
+  exit
+fi
 home=${NICK_SIGNING:-$HOME/Library/Application Support/Nick/signing}
 around=$(dirname "$home")
 if [ -d "$around" ]; then find "$around" -maxdepth 1 -type d -name 'half-made.*' -mmin +10 -exec rm -rf {} +; fi

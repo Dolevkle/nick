@@ -10,7 +10,7 @@ cp -R "$app" "$work/stranger.app"
 cp -R "$app" "$work/namesake.app"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 999" "$work/next.app/Contents/Info.plist"
 tools/sign.sh "$work/next.app"
-NICK_SIGNING="$work/other/signing" tools/sign.sh "$work/namesake.app" >/dev/null
+NICK_DEVELOPER_ID= NICK_SIGNING="$work/other/signing" tools/sign.sh "$work/namesake.app" >/dev/null
 codesign -s - -f -i app.nick "$work/stranger.app" 2>/dev/null
 accepts() { codesign --verify -R="$rule" "$1" 2>/dev/null; }
 accepts "$app" || { echo "Nick does not match its own identity: $rule"; exit 1; }
