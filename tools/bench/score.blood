@@ -69,6 +69,7 @@ priv fn score(path: str, scale: f64, is_home: bool) -> bool needs { nick.mac.Mac
     let truth = std.sys.Fs.read_text(path.replace(".png", ".truth"))?
     let parts = path.split("/")
     let name = parts[parts.len() - 1].clone()
+    if name.starts_with("drawn") { return score_drawn(name, hauls, truth)? }
     if name.starts_with("code") { return score_code(name, hauls, truth, is_home)? }
     if name.starts_with("table") { return score_table(name, hauls, truth, is_home)? }
     if name.starts_with("secret") { return score_secrets(name, hauls, page, truth)? }
@@ -90,6 +91,20 @@ priv fn score_code(name: str, hauls: [Haul], truth: str, is_home: bool) -> bool 
     if least > 0 { std.sys.Stdio.write_out("$best\n")? }
     let limit = if !is_home && name.contains("held-busy") { WORST_BUSY_ELSEWHERE_TENTHS } else if name.contains("held") { WORST_HELD_CODE_TENTHS } else if is_home { WORST_CODE_TENTHS } else { WORST_CODE_ELSEWHERE_TENTHS }
     bare * 1000 <= letters(truth, false).len() * limit
+}
+
+priv fn score_drawn(name: str, hauls: [Haul], truth: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let all: u64 = 0
+    let missed: u64 = 0
+    for want in truth.lines() {
+        if want.is_empty() { continue }
+        all += 1
+        let is_found = for h in hauls { if h.text == want { break true } } else { false }
+        if !is_found { missed += 1 }
+    }
+    std.sys.Stdio.write_out("$name: codes and captions missed $missed of $all\n")?
+    if missed > 0 { for h in hauls { std.sys.Stdio.write_out("  got ${h.text}\n")? } }
+    missed == 0 && hauls.len() == all
 }
 
 priv fn score_table(name: str, hauls: [Haul], truth: str, is_home: bool) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {

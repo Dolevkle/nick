@@ -16,7 +16,7 @@ cp apps/nick-app/Info.plist "$new/Nick.app/Contents/Info.plist"
 version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$new/Nick.app/Contents/Info.plist")
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $version" "$new/Nick.app/Contents/Info.plist"
 cp assets/AppIcon.icns LICENSE THIRD-PARTY.md "$new/Nick.app/Contents/Resources/"
-blood build nick_app.main --release -o "$new/Nick.app/Contents/MacOS/nick"
+blood build nick_app.main --release --opt z --lto full -o "$new/Nick.app/Contents/MacOS/nick"
 tools/sign.sh "$new/Nick.app"
 if [ -d "$app" ]; then mv "$app" "$new/old.app"; fi
 mv "$new/Nick.app" "$app"

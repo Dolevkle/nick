@@ -1,0 +1,194 @@
+namespace nick
+
+priv const LETTER: i64 = 9
+priv const WORD_GAP: i64 = 5
+priv const TIDES: [str; 12] = ["tides", "turn", "at", "noon", "and", "the", "harbour", "fills", "with", "small", "boats", "again"]
+
+priv const ROOM: Area = Area { x: 0, y: 0, w: 560, h: 420 }
+
+priv fn wide(text: str, i: u64) -> i64 { char_count(text) * LETTER + (i * 7 % 5).to_i64() * 7 }
+
+priv struct Passage { lines: Vec<Line>, text: str, pieces: Vec<Area> }
+
+priv fn draw_passage(mut t: std.Tape, x: i64, y: i64, room: i64, count: u64) -> Passage {
+    let out = Passage { lines: [], text: "", pieces: [] }
+    let words: Vec<Word> = []
+    let at = x
+    let row = y
+    for i in 0..count {
+        let text = TIDES[t.pick(TIDES.len())].clone()
+        let w = wide(text, i)
+        if at + w > x + room {
+            out.lines.push(Line.from_words(words))
+            words = []
+            at = x
+            row += PITCH
+        }
+        words.push(Word { text: text.clone(), area: Area { x: at, y: row, w, h: 16 } })
+        at += w + WORD_GAP
+        if i > 0 { out.text.push(" ") }
+        out.text.push(text)
+    }
+    out.lines.push(Line.from_words(words))
+    out.pieces = chunks_of(mut t, out.lines)
+    out
+}
+
+priv fn chunks_of(mut t: std.Tape, lines: [Line]) -> Vec<Area> {
+    let out: Vec<Area> = []
+    let is_open = false
+    for l in lines { for w in l.words {
+        let last = out.len() - std.num.min(out.len(), 1)
+        if is_open { out[last] = out[last].joined(w.area) } else { out.push(w.area) }
+        is_open = t.pick(4) > 0
+    } }
+    out
+}
+
+priv fn passage_area(p: Passage) -> Area {
+    let all = p.pieces[0]
+    for a in p.pieces { all = all.joined(a) }
+    all
+}
+
+priv fn has_neighbour(pieces: [Area], i: u64) -> bool {
+    same_row(pieces[i - 1], pieces[i]) || i + 1 < pieces.len() && same_row(pieces[i], pieces[i + 1])
+}
+
+priv fn told_in(mut nodes: Vec<Node>, mut t: std.Tape, p: Passage, depth: u32) {
+    nodes.push(node_on(.Group, depth, passage_area(p)))
+    for i in 0..p.pieces.len() {
+        if i % 2 == 1 { nodes.push(node_on(if t.bool() && has_neighbour(p.pieces, i) { .Group } else { .Link }, depth + 1, p.pieces[i])) }
+        nodes.push(node_on(.Text, depth + 1 + (i % 2).to_u32(), p.pieces[i]))
+    }
+}
+
+priv fn grabbed(page: Page, size: Size, at: Pixel) -> str {
+    let .Some(item) = picked(page, size, at) else { return "" }
+    text_of_first(Grab.from_block(page, item.id.to_u64(), item.part)).replace("\n", " ")
+}
+
+priv fn any_word(mut t: std.Tape, p: Passage) -> Pixel {
+    let line = t.pick(p.lines.len())
+    p.lines[line].words[t.pick(p.lines[line].words.len())].area.middle()
+}
+
+priv fn lines_of(all: [Passage]) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for p in all { for l in p.lines { out.push(l.clone()) } }
+    out
+}
+
+priv fn spoken(page: Page) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..page.items().len() { if page.block(i) is .Some(b) { for l in b.lines { for w in l.words { out.push("${w.area} ${w.text}") } } } }
+    out.sort()
+    out
+}
+
+priv fn any_nodes(mut t: std.Tape) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for _ in 0..1 + t.pick(14) {
+        let role = [Role.Group, .List, .Row, .Cell, .Control, .Link, .Picture, .Text, .Text, .Text, .Secret][t.pick(11)]
+        out.push(node(role, t.pick(5).to_u32(), t.pick(500).to_i64(), t.pick(400).to_i64(), 10 + t.pick(500).to_i64(), 10 + t.pick(200).to_i64()))
+    }
+    out
+}
+
+test "a paragraph an app reports in pieces is taken whole, with its links and bold words" {
+    verify.property(seed: 81, trials: 120) { mut t =>
+        let p = draw_passage(mut t, 60, 60, 260 + t.pick(200).to_i64(), 10 + t.pick(24))
+        let nodes: Vec<Node> = [node_on(.Group, 0, ROOM)]
+        told_in(mut nodes, mut t, p, 1)
+        grabbed(with_things_on(stage(ROOM.w, ROOM.h), p.lines, nodes), .Paragraph, any_word(mut t, p)) == p.text
+    }
+}
+
+test "two paragraphs, list entries or buttons stay apart, however close they stand" {
+    verify.property(seed: 82, trials: 120) { mut t =>
+        let over = draw_passage(mut t, 60, 60, 300, 9 + t.pick(12))
+        let under = draw_passage(mut t, 60, 60 + PITCH * over.lines.len().to_i64() + t.pick(8).to_i64(), 300, 9 + t.pick(12))
+        let role = [Role.Group, .Control, .Cell][t.pick(3)]
+        let nodes: Vec<Node> = [node_on([Role.Group, .List][t.pick(2)], 0, ROOM)]
+        for p in [over.clone(), under.clone()] {
+            nodes.push(node_on(role, 1, passage_area(p)))
+            told_in(mut nodes, mut t, p, 2)
+        }
+        let page = with_things_on(stage(ROOM.w, ROOM.h), lines_of([over.clone(), under.clone()]), nodes)
+        grabbed(page, .Paragraph, any_word(mut t, over)) == over.text && grabbed(page, .Paragraph, any_word(mut t, under)) == under.text
+    }
+}
+
+test "links that stand in a row are not one sentence" {
+    verify.property(seed: 83, trials: 120) { mut t =>
+        let words: Vec<Word> = []
+        let nodes: Vec<Node> = [node_on(.Group, 0, ROOM)]
+        let x: i64 = 60
+        for i in 0..3 + t.pick(4) {
+            let text = TIDES[(i + t.pick(3)) % TIDES.len()]
+            let a = Area { x, y: 60, w: wide(text, i), h: 16 }
+            words.push(Word { text: text.clone(), area: a })
+            nodes.push(node_on(.Link, 1, a))
+            nodes.push(node_on(.Text, 2, a))
+            x = a.right() + 10 + t.pick(40).to_i64()
+        }
+        let at = t.pick(words.len())
+        grabbed(with_things_on(stage(ROOM.w, ROOM.h), [Line.from_words([w.clone()]) for w in words], nodes), .Paragraph, words[at].area.middle()) == words[at].text
+    }
+}
+
+test "text an app keeps behind a banner takes no word from the banner" {
+    verify.property(seed: 84, trials: 120) { mut t =>
+        let p = draw_passage(mut t, 200, 200, 300, 16 + t.pick(20))
+        let banner = passage_area(p)
+        let behind = Area { x: banner.x - 90 - t.pick(60).to_i64(), y: banner.y - 20 + t.pick(30).to_i64(), w: 260 + t.pick(200).to_i64(), h: 50 + t.pick(60).to_i64() }
+        let hidden = [node_on(.Group, 1, behind), node_on(.Text, 2, behind)]
+        let is_first = t.bool()
+        let nodes: Vec<Node> = [node_on(.Group, 0, ROOM)]
+        if is_first { for n in hidden { nodes.push(n) } }
+        told_in(mut nodes, mut t, p, 1)
+        if !is_first { for n in hidden { nodes.push(n) } }
+        grabbed(with_things_on(stage(ROOM.w, ROOM.h), p.lines, nodes), .Paragraph, any_word(mut t, p)) == p.text
+    }
+}
+
+test "whatever an app reports, every word stays on the page once and nothing hidden comes back" {
+    verify.property(seed: 85, trials: 500) { mut t =>
+        let p = draw_passage(mut t, 60, 60, 300, 6 + t.pick(20))
+        let lines = p.lines.clone()
+        lines.push(Line.from_words([Word { text: "jane@example.com", area: Area { x: 60 + t.pick(200).to_i64(), y: 300, w: 150, h: 16 } }]))
+        let before = page_of(lines).with_codes([Word { text: "https://example.com", area: Area { x: 600, y: 400, w: 90, h: 90 } }])
+        let nodes = any_nodes(mut t)
+        let after = before.with_flows(nodes, 1)
+        let is_hidden = true
+        for a in before.secrets().areas() { if after.secrets().count_in(a) == 0 { is_hidden = false } }
+        is_hidden && spoken(after) == spoken(before) && spoken(after.with_flows(any_nodes(mut t), 1)) == spoken(before)
+    }
+}
+
+priv fn headline_grid(texts: [str]) -> (Vec<Cell>, Vec<Line>) {
+    let cells: Vec<Cell> = []
+    let lines: Vec<Line> = []
+    for i in 0..texts.len() {
+        let area = Area { x: 20 + (i % 2).to_i64() * 270, y: 60 + (i / 2).to_i64() * 30, w: 260, h: 28 }
+        cells.push(Cell { text: texts[i].clone(), row: i / 2, column: i % 2, row_span: 1, column_span: 1, area })
+        lines.push(Line.from_words([Word { text: texts[i].clone(), area: Area { w: 250, h: 16, ..area } }]))
+    }
+    (cells, lines)
+}
+
+test "headlines laid out in a grid are text, and a table the app calls a table stays one" {
+    verify.property(seed: 86, trials: 60) { mut t =>
+        let is_table = t.bool()
+        let texts = ["Headline $i of the harbour news tells of small boats and noon tides." for i in 0..4 + t.pick(3) * 2]
+        let (cells, lines) = headline_grid(texts)
+        let nodes: Vec<Node> = [node_on(.Group, 0, ROOM)]
+        for l in lines {
+            nodes.push(node_on(if is_table { .Cell } else { .Group }, 1, l.area))
+            nodes.push(node_on(.Text, 2, l.area))
+        }
+        let page = Page.read(FRAME, lines, lines, [cells]).arranged(stage(ROOM.w, ROOM.h), nodes, 1)
+        let at = t.pick(texts.len())
+        page.cells(0).is_some() == is_table && (is_table || grabbed(page, .Paragraph, lines[at].area.middle()) == texts[at])
+    }
+}

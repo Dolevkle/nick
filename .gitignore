@@ -1,6 +1,7 @@
 .blood/
 *.o
 /build/
+/prototypes/film/
 nick/mac/vendor/lib/
 .audit/
 .DS_Store

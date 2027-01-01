@@ -32,6 +32,7 @@ has one owner, and the three things Nick is about are the three things `pkg/ui` 
 | `ink` | Correcting a reading from the letter shapes on the screen itself | `Ink.reread` |
 | `grid`, `table` | Finding tables Apple misses. Rows, merged cells, tab separated text and HTML | `grids_in`, `Table.from_cells` |
 | `things` | What counts as one thing: an event, a message, a cell, a card, a button | `Things.read`, `Things.choice`, `Things.part` |
+| `flow` | Which words an app shows as one text, and which tables are only text laid out in a grid | `Page.arranged` |
 | `look` | How each word is drawn, so a name, a time and a text can be told apart | `Page.passages` |
 | `figure` | Cutting charts and pictures from a flat background | `figures_in`, `Picture.clean_edges` |
 | `secret` | Finding emails and card numbers | `Secrets.scan` |
@@ -71,13 +72,22 @@ detail and the late answer until `nick/shelf_model_tests.blood` tried every orde
 5. `spacing` measures the blank between words, since Apple's boxes run into it. `parts` then splits each block
    into columns and paragraphs from those gaps.
 
+QR codes and barcodes are found beside the text and arrive with the table reading. A code is a block of one word. Its
+area is the code and its word is what the code says, so copying, dragging and the search for private details need
+nothing new. A code wins over a picture on the same spot, and letters read inside it are dropped. Only the code itself is
+covered when it holds a private detail. The usual margin grows with height and hid the code next to it. Looking for
+codes did not slow the first reading, 88 ms with and without on a laptop screen, the median of 15.
+
 A page that Apple reads with little confidence is read once more in whatever language it finds. That costs about
 280 to 650 ms on Arabic, Korean and Japanese pages and nothing on English ones.
 
 macOS compiles its text model once for every new build of an app, and saves the result. Sometimes the result is
 bad and misses whole passages from then on. Four of about twenty builds had one, always while several compiled at
 once. Before Nick says it is ready it therefore reads a made-up page with known words. If words are missing it
-throws its own saved model away and tries again, twice at most. The check takes about 0.2 seconds, and a new model
+throws its own saved model away and tries again, twice at most. The page has lines of eight lengths, because one bad
+model read every long line and lost the ones 21 to 33 times as wide as tall. It had passed a page where all lines were
+equally long, and took web paragraphs from 95% to 87%. On the new page it finds 88% of the words, and good ones find all.
+Nick asks for 98%. The check takes about 0.2 seconds, and a new model
 40 to 60. Once it is ready, Nick also reads a made-up Arabic page, because the first page in another alphabet
 otherwise waits 28 seconds, once per build.
 
@@ -99,6 +109,14 @@ one part of the thing, then to paragraph, sentence, line and word. Two sources s
 - **The app's own list.** With the Accessibility permission, macOS tells Nick the role and box of each element.
   Nick never asks for the words. `AppText` in the gate refuses it. A window that floats above the others, such as a
   small video, hides what is behind it. A see-through window over the whole screen does not, because some apps keep one open all day.
+
+The app's list also says which words are one text. Spacing cannot: a title above its text and two lines of one paragraph
+can stand equally far apart. `flow` joins the text pieces an app reports when they read on, across links and bold words,
+and gives every word to the piece whose box fits the words best. Pieces never join across list entries, table rows,
+buttons or links side by side. A box that holds only a few words for its size is hidden behind something, so it is left
+out. Words the app says nothing about, and code, stay as the spacing put them. A paragraph, sentence, line or word is
+then taken from the nearest text, even on top of a picture or a card. `nick/flow_model_tests.blood` checks that no
+answer from the apps brings a hidden detail back, loses a code or loses a word, in any order.
 
 `Things.choice` starts at the smallest box under the pointer and climbs while the next box still means one thing. It
 stops at a list, a button or a solid plate. An empty slot in a ruled grid is not a thing. The first choice comes from pixels, and the app's answer joins when it
@@ -148,6 +166,8 @@ same and no time limit has to tell them apart. These things end a freeze:
 
 The overlay takes clicks from the moment the key goes down, before the picture is ready. It takes the
 keyboard after the first frozen frame, so nothing slows the freeze and typing cannot reach the app underneath.
+Only then does it ask the apps for their layout. An app that is still answering holds the keyboard back, and the blood stood
+still for 59 to 68 ms in the first freeze after a drag. Now that is 5 to 23 ms, and the answers come as early as before.
 A hot key catches Esc until the freeze ends. Nick used to drop it as soon as it had the keyboard, and an Esc already
 on its way was then lost, 2 times in 93. A letter typed in that first tenth of a second still reaches the app.
 macOS sends arrow keys to a window as shortcuts and not as typing, so the overlay has to pass them on itself. The clock that
@@ -287,14 +307,37 @@ event arrives after a short tap has ended, and Nick once missed 2 of 27 taps tha
 Use one picture. Proposed limits: median 100 ms, slowest 150 ms.
 
 macOS's own capture is what limits this. Nick asks for the picture 2 to 3 ms after the key goes down and draws it about
-6 ms after it arrives. These are the other ways to take one picture, raced alone on the same screen.
+6 ms after it arrives. These are the ways to take one picture, raced alone on the same screen.
 
-| Call | Median | Why not |
+| Call | Median | |
 |---|---|---|
-| The one Nick uses | 57 to 85 ms | |
+| `CGWindowListCreateImage` | 17 to 29 ms | Used first. Copying the picture costs about as much again |
+| `captureSampleBufferWithFilter` | 57 to 85 ms | Used when the first one fails |
 | `captureImageInRect` | 32 to 47 ms | It puts the mouse pointer into the picture |
 | `captureScreenshotWithRect`, no pointer | 61 to 94 ms | It is no faster |
-| `CGWindowListCreateImage` | 17 to 29 ms | Apple removed it from the SDK |
+| One picture from `CGDisplayStream` | 41 ms on a busy Mac | It counts as a recording and cannot leave Nick's own windows out |
+
+Apple took `CGWindowListCreateImage` out of the SDK and recommends ScreenCaptureKit. The system still has it, so Nick
+looks it up while running. When it is gone, or gives a picture of another size, Nick takes the slower call. Both need the
+same permission. Inside windows the two pictures are equal to the pixel. Around them the first one keeps the shadows
+that are on the screen, and the slower one drops them.
+
+Three live runs of each, in turn, on the same busy Mac with two screens, load 11 to 31. One old run was disturbed at the end.
+
+| Key down to | Slow call | Fast call |
+|---|---|---|
+| Picture on glass, median | 117 ms | 88 ms |
+| Picture on glass, slowest | 241 ms | 202 ms |
+| The other screen drawn, median | 177 ms | 120 ms |
+
+On a calmer Mac Nick drew the pointer's screen after 58 to 80 ms with the fast call and 90 to 109 ms with the slow one.
+`prototypes/speed/watch.m` times any app from outside and adds its own delay. Its medians, a run each, were 101, 107, 111,
+120, 135 and 144 ms with the fast call, and 141, 143, 154, 164 and 180 ms with the slow one. Live runs with
+either call have frames over 40 ms. One is allowed. Of the last three runs one had one, one had two and one had four.
+
+Once in about 300 freezes the fast call got stuck on the second screen, a DisplayLink one, for 11 seconds, and five
+freezes in a row showed nothing. Why is not known. Nick now waits 0.4 seconds for it and then asks for the slow picture
+too. In a build where the fast call was made to hang, every freeze came after 0.5 to 0.6 seconds.
 
 **Several displays.** macOS takes pictures one after the other. Each of two screens took about 57 ms alone, and both
 together 105 ms. Nick used to wait for all of them. Now it takes the screen under the pointer first, shows it, and
@@ -437,18 +480,41 @@ real app on the real screen and fails past a limit. It waits until the Mac is un
 if someone moves the pointer. `tools/live.sh 600 1 2` waits at most 600 seconds, puts the pointer on the second screen and
 adds two pretend screens. A pretend screen is made by macOS in software, so it says nothing about cables.
 
-`tools/audit/read.sh` and `tools/audit/run.sh` grab from 215 saved screens of 110 public sites and compare with
-the text in the page. A quarter of the sites was never tuned on. `tools/audit/shoot.mjs` takes the screens, and
-`tools/audit/drag.sh` films a hover and a drag on one of them.
+`tools/audit/run.sh` grabs from saved screens of public sites and compares with the text in the page, through the same
+steps as the app. `shoot.mjs` takes the screens, `clean.py` drops pictures that Chrome tiled and rows nobody can see,
+and `read.sh` reads the screens. `clean.py` needs `numpy` and `pillow`. `tools/audit/drag.sh` films a hover and a drag.
 
-| Grabbed from web pages | Tuned on | Held back | Held back, before |
-|---|---|---|---|
-| A row of prose | 90.6% | 94.4% | 94.3% |
-| A single row, such as a title | 84.3% | 86.3% | 58.2% |
-| A sentence | 82.2% | 83.3% | 3.1% |
-| A paragraph | 75.5% | 76.0% | 20% |
+```sh
+node tools/audit/shoot.mjs tools/audit/exam.txt build/audit/exam
+python3 tools/audit/clean.py build/audit/exam
+tools/audit/read.sh exam
+tools/audit/run.sh exam now app
+```
 
-The numbers before come from a quarter of the screens. Sentences missed their goal of 90%.
+The last word is `app` with the Accessibility permission, `pixels` without it, and `words` for the older score that
+skipped how the app picks. The 76% for paragraphs in earlier versions of this page was such a score.
+
+The exam is 143 screens of 75 sites from `tools/audit/exam.txt`. Nobody looked at them until the code for paragraphs was
+frozen. One rule, about the nearest text, came after and left paragraphs the same. The sites have now been seen, so a
+later change needs new ones.
+
+| Grabbed from the exam, with Accessibility | Before | Now |
+|---|---|---|
+| A paragraph, 414 | 75.6% | 95.4% |
+| A sentence | 81.6% | 96.0% |
+| A row of prose | 90.6% | 96.6% |
+| A row of one or a few words | 83.0% | 88.8% |
+| A single thing, such as a title | 85.1% | 86.5% |
+| A word | 90.3% | 92.0% |
+| A table cell | 62.7% | 62.7% |
+| A picture, 66 | 48.5% | 48.5% |
+| A table row, 50 | 0% | 0% |
+| A row of code, 72 | 48.6% | 47.2% |
+
+With 414 paragraphs the true score can be about 2 points higher or lower. These are `Sampled`, not proved. Without
+the permission nothing changed, and a paragraph is right 67.6% of the time. On the screens used for tuning a paragraph is
+right 88.3% of the time, mostly because 22 of 342 are in Hebrew, which Apple's reader does not know. The pages come from
+Chrome's own tree, not from the tree macOS hands Nick.
 
 | What | Result |
 |---|---|
@@ -462,7 +528,8 @@ The numbers before come from a quarter of the screens. Sentences missed their go
 
 ## Known limits
 
-- Without the Accessibility permission, whole things on crowded web pages are right much less often.
+- Without the Accessibility permission, whole things and paragraphs on crowded web pages are right much less often.
+- A bold run that fills a whole line can be cut from its paragraph. Apps report it exactly like a title above its text.
 - Without that permission, a part of a thing on a web page is reached with one scroll about half the time.
 - A card number split into three or more far lines, or with other text between its halves, is not found.
 - An address that breaks before the @ can keep its first half when that half is a plain word, such as `jane` above
@@ -472,7 +539,10 @@ The numbers before come from a quarter of the screens. Sentences missed their go
 - A program that already runs as you can read Nick's signing key and pass as Nick. An Apple developer certificate would
   narrow that, and is also needed to give Nick to other people.
 - Apple's text reader does not know Hebrew, so Nick finds nothing on Hebrew text.
-- A menu whose entries wrap can lose the second row of an entry, and a tight list can merge into one paragraph.
+- A menu whose entries wrap can lose the second row of an entry, and a tight list can merge into one paragraph. Joining
+  rows that sit closer than their neighbors was tried without the app's list. It took paragraphs from 75.5% to 77.3%
+  and single things from 67.7% to 65.7% on the tuned screens, which is more lost than won.
+- When the disk is nearly full, Apple's text model cannot be built and Nick finds no text. It does not say why.
 - A row of cards that Apple reports as a table is grabbed as a table.
 - A paragraph pastes as one line, without the breaks the page put in.
 - Two overlapping windows with the same background color are read as one. A visible change of color is what

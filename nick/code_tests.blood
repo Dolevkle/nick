@@ -1,0 +1,39 @@
+namespace nick
+
+priv const CODE: Area = Area { x: 400, y: 100, w: 200, h: 200 }
+
+priv fn page_with(payload: str) -> Page {
+    let noise = Line.from_words([Word { text: "B8#", area: Area { x: 440, y: 180, w: 60, h: 20 } }])
+    let beside = Line.from_words([Word { text: "Scan", area: Area { x: 100, y: 180, w: 80, h: 20 } }])
+    Page.read(FrameId { turn: 1, display: 0 }, [], [noise, beside], []).with_codes([Word { text: payload.clone(), area: CODE }])
+}
+
+priv fn code_text(page: Page, items: [Item], at: Pixel, size: Size) -> Option<str> {
+    let item = page.pick(items, size, at, 44)?
+    .Some(std.text.from_utf8_lossy(Grab.from_block(page, item.id.to_u64(), item.part)?.flavors()[0].bytes))
+}
+
+priv fn spot(mut t: std.Tape, a: Area) -> Pixel { Pixel { x: a.x + t.pick(a.w.to_u64()).to_i64(), y: a.y + t.pick(a.h.to_u64()).to_i64() } }
+
+test "pointing anywhere in a code takes exactly what it says, even under a picture, and text beside it stays" {
+    verify.property(seed: 71, trials: 500) { mut t =>
+        let payload = ["https://example.com/tides?day=5&boat=2", "WIFI:T:WPA;S:Harbour;P:low tide;;", "4006381333931", "two words"][t.pick(4)].clone()
+        let page = page_with(payload)
+        let items = page.items()
+        let inset = t.pick(40).to_i64()
+        items.push(Item { id: 1000, kind: .Object, area: Area { x: CODE.x + inset, y: CODE.y + inset, w: CODE.w - inset * 2, h: CODE.h - inset * 2 } })
+        let size = SIZES[1 + t.pick(SIZES.len() - 1)]
+        code_text(page, items, spot(mut t, CODE), size) == .Some(payload) && code_text(page, items, Pixel { x: 140, y: 190 }, .Paragraph) == .Some("Scan") && page.items().len() == 2
+    }
+}
+
+test "a private detail in a code is hidden at every size, and the code beside it is left alone" {
+    verify.property(seed: 72, trials: 500) { mut t =>
+        let name = ["jane.doe", "sam", "harbour-master"][t.pick(3)]
+        let payload = ["mailto:$name@example.com", "BEGIN:VCARD\nEMAIL:$name@example.com\nEND:VCARD", "pay 4111 1111 1111 1111"][t.pick(3)].clone()
+        let beside = Area { x: CODE.right() + 1 + t.pick(60).to_i64(), ..CODE }
+        let page = Page.read(FrameId { turn: 1, display: 0 }, [], [], []).with_codes([Word { text: payload, area: CODE }, Word { text: "https://example.com", area: beside }])
+        let size = SIZES[1 + t.pick(SIZES.len() - 1)]
+        page.secrets().count_in(CODE) == 1 && code_text(page, page.items(), spot(mut t, CODE), size) == .Some(HIDDEN.clone()) && code_text(page, page.items(), spot(mut t, beside), size) == .Some("https://example.com")
+    }
+}

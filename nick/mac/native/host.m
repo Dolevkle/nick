@@ -7,6 +7,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <Vision/Vision.h>
+#import <dlfcn.h>
 
 typedef void (*NickPageDone)(void *context, const int32_t *marks, intptr_t marks_count, const uint8_t *letters, intptr_t letters_count, bool is_last);
 extern void nick_stop_reading(void);
@@ -14,9 +15,10 @@ extern bool nick_settle_reader(CGImageRef image, intptr_t words);
 extern void nick_read_page(CGImageRef image, void *context, NickPageDone done);
 
 static const NSUInteger RIGHT_OPTION = 0x40;
-static const double PULL_POINTS = 4, HANG_SECONDS = 3, COOL_SECONDS = 20, SCROLL_POINTS = 24, LONGEST_CAPTURE_SECONDS = 1.5, KEYS_SECONDS = 0.25, KEY_CLOCK_SECONDS = 0.5, APPROVAL_SECONDS = 2;
+static const double PULL_POINTS = 4, HANG_SECONDS = 3, COOL_SECONDS = 20, SCROLL_POINTS = 24, LONGEST_CAPTURE_SECONDS = 1.5, LONGEST_LISTING_SECONDS = 0.4, KEYS_SECONDS = 0.25, KEY_CLOCK_SECONDS = 0.5, APPROVAL_SECONDS = 2;
 static const int64_t SHARP_SCALE = 2;
 static const CGFloat MENU_ICON_SIDE = 18;
+static const NSUInteger LINE_LENGTHS = 8;
 static const NSUInteger OTHER_KEYS = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagShift;
 static const unsigned short ESCAPE = 53, ARROW_DOWN = 125, ARROW_UP = 126, FIRST_MODIFIER = 54, LAST_MODIFIER = 63;
 
@@ -482,11 +484,13 @@ static OSStatus escaped(EventHandlerCallRef next, EventRef event, void *context)
   NSDictionary *look = @{NSFontAttributeName : [NSFont systemFontOfSize:32], NSForegroundColorAttributeName : NSColor.whiteColor};
   [NSGraphicsContext saveGraphicsState];
   NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:context flipped:NO];
+  NSUInteger row = 0;
   for (CGFloat y = height - 80; y > 10; y -= 80) {
+    CGFloat longest = (width - 80) * (row++ % LINE_LENGTHS + 1) / LINE_LENGTHS;
     NSString *line = words[(*drawn)++ % words.count];
     while (true) {
       NSString *longer = [NSString stringWithFormat:@"%@ %@", line, words[*drawn % words.count]];
-      if ([longer sizeWithAttributes:look].width > width - 80) break;
+      if ([longer sizeWithAttributes:look].width > longest) break;
       line = longer;
       (*drawn)++;
     }
@@ -952,11 +956,47 @@ static void captured(uint64_t turn, uint32_t index, CVPixelBufferRef pixels) {
   }
 }
 
-static void take(uint64_t turn, NSArray<NSNumber *> *order, NSArray<SCRunningApplication *> *own) {
-  if (turn != host->turn || !host->covering || order.count == 0) return;
-  uint32_t index = order[0].unsignedIntValue;
-  Pane *pane = pane_at(index);
-  if (!pane) return;
+static CVPixelBufferRef listed_picture(CGDirectDisplayID display, size_t width, size_t height, bool is_sharp, NSSet<NSNumber *> *own) {
+  typedef CGImageRef (*Lister)(CGRect, CFArrayRef, CGWindowImageOption);
+  static Lister picture_of;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ picture_of = (Lister)dlsym(RTLD_DEFAULT, "CGWindowListCreateImageFromArray"); });
+  CFArrayRef all = picture_of ? CGWindowListCreate(kCGWindowListOptionOnScreenOnly, kCGNullWindowID) : NULL;
+  if (!all) return NULL;
+  CFMutableArrayRef others = CFArrayCreateMutable(NULL, 0, NULL);
+  for (CFIndex i = 0; i < CFArrayGetCount(all); i++) {
+    const void *window = CFArrayGetValueAtIndex(all, i);
+    if (![own containsObject:@((uintptr_t)window)]) CFArrayAppendValue(others, window);
+  }
+  CGImageRef image = picture_of(CGDisplayBounds(display), others, is_sharp ? kCGWindowImageBestResolution : kCGWindowImageNominalResolution);
+  CFRelease(others);
+  CFRelease(all);
+  CVPixelBufferRef pixels = image && CGImageGetWidth(image) == width && CGImageGetHeight(image) == height ? blank_pixels(width, height) : NULL;
+  if (pixels) {
+    CVPixelBufferLockBaseAddress(pixels, 0);
+    CGContextRef context = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(pixels), width, height, 8, CVPixelBufferGetBytesPerRow(pixels), CGImageGetColorSpace(image), (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    CGContextSetBlendMode(context, kCGBlendModeCopy);
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+    CGContextRelease(context);
+    CVPixelBufferUnlockBaseAddress(pixels, 0);
+  }
+  CGImageRelease(image);
+  return pixels;
+}
+
+static void take(uint64_t turn, NSArray<NSNumber *> *order);
+
+static void landed(uint64_t turn, NSArray<NSNumber *> *order, CVPixelBufferRef pixels) {
+  if (turn == host->turn && host->covering) {
+    captured(turn, order[0].unsignedIntValue, pixels);
+    take(turn, [order subarrayWithRange:NSMakeRange(1, order.count - 1)]);
+  }
+  CVPixelBufferRelease(pixels);
+}
+
+static void take_slowly(uint64_t turn, NSArray<NSNumber *> *order) {
+  Pane *pane = pane_at(order[0].unsignedIntValue);
+  if (turn != host->turn || !host->covering || !pane) return;
   SCDisplay *display = nil;
   for (SCDisplay *known in host->content.displays)
     if (known.displayID == pane->display) display = known;
@@ -964,6 +1004,9 @@ static void take(uint64_t turn, NSArray<NSNumber *> *order, NSArray<SCRunningApp
     give_up(turn);
     return;
   }
+  NSMutableArray<SCRunningApplication *> *own = [NSMutableArray new];
+  for (SCRunningApplication *app in host->content.applications)
+    if (app.processID == getpid()) [own addObject:app];
   SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:own exceptingWindows:@[]];
   SCStreamConfiguration *shape = [SCStreamConfiguration new];
   shape.width = pane->place.width * pane->place.scale;
@@ -975,13 +1018,31 @@ static void take(uint64_t turn, NSArray<NSNumber *> *order, NSArray<SCRunningApp
     CVPixelBufferRef pixels = sample ? CVPixelBufferRetain(CMSampleBufferGetImageBuffer(sample)) : NULL;
     if (!pixels) fprintf(stderr, "nick: capture failed: %s\n", error.localizedDescription.UTF8String);
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (pixels && turn == host->turn && host->covering) {
-        captured(turn, index, pixels);
-        take(turn, [order subarrayWithRange:NSMakeRange(1, order.count - 1)], own);
-      } else if (!pixels) give_up(turn);
-      CVPixelBufferRelease(pixels);
+      if (pixels) landed(turn, order, pixels);
+      else give_up(turn);
     });
   }];
+}
+
+static void take(uint64_t turn, NSArray<NSNumber *> *order) {
+  Pane *pane = order.count > 0 ? pane_at(order[0].unsignedIntValue) : nil;
+  if (turn != host->turn || !host->covering || !pane) return;
+  CGDirectDisplayID display = pane->display;
+  Place place = pane->place;
+  NSMutableSet<NSNumber *> *own = [NSMutableSet new];
+  for (NSWindow *window in NSApp.windows) [own addObject:@(window.windowNumber)];
+  __block BOOL is_settled = NO;
+  void (^settle)(CVPixelBufferRef) = ^(CVPixelBufferRef pixels) {
+    if (is_settled) CVPixelBufferRelease(pixels);
+    else if (pixels) landed(turn, order, pixels);
+    else take_slowly(turn, order);
+    is_settled = YES;
+  };
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+    CVPixelBufferRef pixels = listed_picture(display, place.width * place.scale, place.height * place.scale, place.scale >= SHARP_SCALE, own);
+    dispatch_async(dispatch_get_main_queue(), ^{ settle(pixels); });
+  });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LONGEST_LISTING_SECONDS * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ settle(NULL); });
 }
 
 static void nick_capture_now(uint64_t turn, uint32_t first) {
@@ -1001,17 +1062,13 @@ static void nick_capture_now(uint64_t turn, uint32_t first) {
     say(KindCaptureFailed, turn, 0);
     return;
   }
-  if (AXIsProcessTrusted()) read_trees(turn);
-  NSMutableArray *own = [NSMutableArray new];
-  for (SCRunningApplication *app in host->content.applications)
-    if (app.processID == getpid()) [own addObject:app];
   NSMutableArray<NSNumber *> *order = [NSMutableArray new];
   for (uint32_t i = 0; i < host->panes.count; i++) {
     host->panes[i]->awaited = host->pressed;
     if (i == first) [order insertObject:@(i) atIndex:0];
     else [order addObject:@(i)];
   }
-  take(turn, order, own);
+  take(turn, order);
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LONGEST_CAPTURE_SECONDS * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ give_up(turn); });
 }
 
@@ -1328,7 +1385,9 @@ static void nick_draw_now(const Scene *scene, const float *drops, size_t floats)
     host->pressed = 0;
     [buffer commit];
     if (is_first && !host->still) dispatch_async(dispatch_get_main_queue(), ^{
-        if (host->covering) [host takeKeys];
+        if (!host->covering) return;
+        [host takeKeys];
+        if (AXIsProcessTrusted()) read_trees(host->turn);
       });
     if (host->still) [buffer waitUntilCompleted];
   }

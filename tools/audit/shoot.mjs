@@ -44,6 +44,7 @@ function truth() {
     return top && (top === el || el.contains(top) || top.contains(el));
   };
   const is_shown = el => {
+    if (!el.checkVisibility({ contentVisibilityAuto: true, opacityProperty: true, visibilityProperty: true })) return false;
     for (let at = el; at; at = at.parentElement) {
       const s = getComputedStyle(at);
       if (s.visibility !== "visible" || +s.opacity < 0.6 || s.display === "none") return false;
@@ -122,6 +123,27 @@ function truth() {
   return rows.join("\n");
 }
 
+const ROLES = { StaticText: "AXStaticText", image: "AXImage", img: "AXImage", heading: "AXHeading", list: "AXList", ListBox: "AXList", listbox: "AXList", menu: "AXMenu", table: "AXTable", grid: "AXTable", treegrid: "AXTable", tree: "AXOutline", row: "AXRow", treeitem: "AXRow", cell: "AXCell", gridcell: "AXCell", columnheader: "AXCell", rowheader: "AXCell", link: "AXLink", button: "AXButton", textbox: "AXTextField", searchbox: "AXTextField", combobox: "AXPopUpButton", menuitem: "AXMenuItem", radio: "AXRadioButton", checkbox: "AXCheckBox", tab: "AXRadioButton", RootWebArea: "AXWebArea", none: "", InlineTextBox: "", ListMarker: "AXListMarker", separator: "AXSplitter", Iframe: "AXScrollArea" };
+
+async function tree(sessionId) {
+  const { nodes } = await send("Accessibility.getFullAXTree", {}, sessionId);
+  const { documents } = await send("DOMSnapshot.captureSnapshot", { computedStyles: [] }, sessionId);
+  const d = documents[0], box = new Map();
+  d.layout.nodeIndex.forEach((n, i) => { const id = d.nodes.backendNodeId[n]; if (!box.has(id)) box.set(id, d.layout.bounds[i]); });
+  const by = new Map(nodes.map(n => [n.nodeId, n])), rows = [];
+  const walk = (n, depth) => {
+    const role = n.role?.value ?? "", kind = n.ignored ? "" : (ROLES[role] ?? "AXGroup"), b = box.get(n.backendDOMNodeId);
+    let next = depth;
+    if (kind && b) {
+      const x = Math.max(b[0] - d.scrollOffsetX, 0), y = Math.max(b[1] - d.scrollOffsetY, 0), r = Math.min(b[0] - d.scrollOffsetX + b[2], WIDE), e = Math.min(b[1] - d.scrollOffsetY + b[3], TALL);
+      if (r - x >= 2 && e - y >= 2) { rows.push([depth, kind, role, x, y, r - x, e - y, ""].join("\t")); next++; }
+    }
+    for (const id of n.childIds ?? []) if (by.has(id)) walk(by.get(id), next);
+  };
+  walk(nodes[0], 4);
+  return rows.join("\n");
+}
+
 async function shoot(url) {
   const name = url.replace(/^https:\/\/(www\.)?/, "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/-$/, "").slice(0, 60);
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
@@ -131,6 +153,7 @@ async function shoot(url) {
     const { userAgent } = await send("Browser.getVersion");
     await send("Emulation.setUserAgentOverride", { userAgent: userAgent.replace("Headless", "") }, sessionId);
     await send("Page.enable", {}, sessionId);
+    await send("Accessibility.enable", {}, sessionId);
     await send("Page.navigate", { url }, sessionId);
     await sleep(6000);
     const run = async expression => {
@@ -145,6 +168,7 @@ async function shoot(url) {
       await run(`document.head.append(Object.assign(document.createElement("style"),{textContent:"*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}"}))`);
       await sleep(200);
       const before = await run(`(${truth})()`);
+      const nodes = await tree(sessionId);
       const { data } = await send("Page.captureScreenshot", { format: "png" }, sessionId);
       const after = await run(`(${truth})()`);
       const same = new Set(after.split("\n"));
@@ -152,6 +176,7 @@ async function shoot(url) {
       if (rows.length < 5) continue;
       writeFileSync(join(out, `${name}-${screen}.png`), Buffer.from(data, "base64"));
       writeFileSync(join(out, `${name}-${screen}.truth`), rows.join("\n") + "\n");
+      writeFileSync(join(out, `${name}-${screen}.tree`), nodes);
       kept++;
     }
     console.log(`${kept ? "ok  " : "NONE"} ${name} ${kept}`);
