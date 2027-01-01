@@ -18,14 +18,18 @@ priv fn wants_of(truth: str) -> Vec<Want> fails { std.Malformed } {
 }
 
 priv fn marks(said: str) -> Vec<u8> {
-    let text = said.clone()
-    for mark in ["’", "‘", "“", "”", "•", "·", "¶", "–", "—", "…", "›", "→", "®", "™", "©"] { text = text.replace(mark, "") }
+    let text = ""
+    for c in said.replace("²", "2").replace("³", "3").chars() { if c < '\u{1F000}' { std.text.push_char(mut text, c) } }
+    for mark in ["’", "‘", "“", "”", "•", "·", "¶", "–", "—", "…", "›", "→", "−", "®", "™", "©"] { text = text.replace(mark, "") }
     [if b >= 'A' && b <= 'Z' { b + 32 } else { b } for b in std.bytes.of_str(text) if b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= 128]
 }
+
+priv fn bare(text: str) -> str { text.replace(" ", "").replace("…", "...") }
 
 priv fn verdict(want: str, got: str) -> str {
     let a = marks(want)
     let b = marks(got)
+    if a.is_empty() && !got.trim().is_empty() { return if bare(want) == bare(got) { "right" } else { "wrong" } }
     if b.is_empty() { return "nothing" }
     let off = distance(a, b)
     if off * 10 <= a.len() { return "right" }
@@ -48,17 +52,47 @@ priv fn text_of(page: nick.Page, item: nick.Item) -> str {
 priv fn page_of(path: str, seen: Reading, mode: str) -> nick.Page needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let page = nick.Page.read(nick.FrameId { turn: 1, display: 0 }, seen.first, seen.lines, seen.tables)
     if mode == "words" { return page }
-    let .Ok(picture) = try image.decode(std.sys.Fs.read(path.replace(".read", ".png"))?, image.Caps {}) else { return page }
-    let p = nick.Picture { width: picture.w.to_i64(), height: picture.h.to_i64(), rgba: picture.pixels }
+    let .Some(p) = picture_of(path)? else { return page }
     let nodes = if mode == "pixels" { [] } else { nodes_of(std.sys.Fs.read_text(path.replace(".read", ".tree"))?)? }
     page.arranged(p, nodes, 2)
+}
+
+priv fn picture_of(path: str) -> Option<nick.Picture> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Ok(picture) = try image.decode(std.sys.Fs.read(path.replace(".read", ".png"))?, image.Caps {}) else { return .None }
+    .Some(nick.Picture { width: picture.w.to_i64(), height: picture.h.to_i64(), rgba: picture.pixels })
+}
+
+priv fn sheets_key(sheets: [nick.CodeSheet]) -> str { std.text.join(["${s.picture.width}x${s.picture.height}" for s in sheets], " ") }
+
+priv fn look(path: str) needs { nick.mac.Mac, std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let page = page_of(path, load(path)?, "app")?
+    let .Some(picture) = picture_of(path)? else { return }
+    let sheets = page.code_sheets(picture)
+    let to = path.replace(".read", ".look")
+    let key = sheets_key(sheets)
+    if std.sys.Fs.exists(to)? && std.sys.Fs.read_text(to)?.lines()[0] == key { return }
+    let out = "$key\n"
+    for w in nick.mac.read_code(sheets) { out.push(tabbed("word", [w.area.x, w.area.y, w.area.w, w.area.h], w.text)) }
+    std.sys.Fs.write(to, std.bytes.of_str(out))?
+}
+
+priv fn looked(path: str) -> Vec<nick.Word> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let from = path.replace(".read", ".look")
+    if !std.sys.Fs.exists(from)? { return [] }
+    let out: Vec<nick.Word> = []
+    for row in std.sys.Fs.read_text(from)?.lines()[1..] {
+        let q = row.split("\t")
+        out.push(nick.Word { text: q[5].clone(), area: nick.Area { x: std.num.parse_i64(q[1])?, y: std.num.parse_i64(q[2])?, w: std.num.parse_i64(q[3])?, h: std.num.parse_i64(q[4])? } })
+    }
+    out
 }
 
 priv fn flat(text: str) -> str { text.replace("\n", " ⏎ ").replace("\t", " ⇥ ") }
 
 priv fn audit(path: str, mode: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let seen = load(path)?
-    let page = page_of(path, seen, mode)?
+    let plain = page_of(path, seen, mode)?
+    let page = if mode == "app" { plain.with_code_read(picture_of(path)? ?? nick.Picture.blank(0, 0), looked(path)?) } else { plain }
     let items = seen.things.clone()
     for item in page.items() { items.push(item) }
     let parts = path.split("/")
@@ -139,7 +173,9 @@ priv fn nodes_of(tree: str) -> Vec<nick.Node> fails { std.Malformed, std.Overflo
         let n: Vec<i64> = []
         for part in parts[3..7] { n.push((std.num.parse_f64(part)? * 2.0).to_i64()) }
         if n[2] < 8 || n[3] < 8 { continue }
-        out.push(nick.Node { area: nick.Area { x: n[0], y: n[1], w: n[2], h: n[3] }, role, depth: std.num.parse_i64(parts[0])?.to_u32() })
+        let (left, top) = (n[0].div_floor(2) * 2, n[1].div_floor(2) * 2)
+        let (right, bottom) = ((n[0] + n[2] + 1).div_floor(2) * 2, (n[1] + n[3] + 1).div_floor(2) * 2)
+        out.push(nick.Node { area: nick.Area { x: left, y: top, w: right - left, h: bottom - top }, role, depth: std.num.parse_i64(parts[0])?.to_u32() })
     }
     out
 }
@@ -165,7 +201,7 @@ priv fn steps_down(page: nick.Page, at: nick.Pixel) -> Vec<nick.Item> {
     out
 }
 
-priv fn things(path: str, asked: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+priv fn things(path: str, asked: str) needs { nick.mac.Mac, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let is_deep = asked.starts_with("parts-")
     let mode = asked.replace("parts-", "")
     let seen = load(path)?
@@ -211,6 +247,10 @@ priv fn things(path: str, asked: str) needs { std.sys.Stdio, std.sys.Fs } fails 
             } }
             std.sys.Stdio.eprintln("$size usual ${all / count / 1000} us, slowest ${slowest / 1000} us")
         }
+        let t2 = std.perf.now_ns()
+        let sheets = page.code_sheets(p)
+        let _ = page.with_code_read(p, nick.mac.read_code(sheets))
+        std.sys.Stdio.eprintln("${sheets.len()} sheets of code read in ${(std.perf.now_ns() - t2) / 1000} us")
         std.sys.Stdio.eprintln("arranged in ${(t1 - t0) / 1000} us, picked in ${(std.perf.now_ns() - t1) / 1000} us")
     }
 }
@@ -241,9 +281,11 @@ priv fn inspect(args: [str]) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys
 }
 
 priv fn size_of(kind: str) -> nick.Size {
-    if kind == "word" || kind == "cell" { return .Word }
+    if kind == "word" { return .Word }
+    if kind == "cell" { return .Thing }
     if kind == "sentence" { return .Sentence }
-    if kind == "row" || kind.starts_with("line") { .Line } else { .Paragraph }
+    if kind == "row" { return .Row }
+    if kind.starts_with("line") { .Line } else { .Paragraph }
 }
 
 priv fn wet_share(feel: nick.Feel, outline: nick.Outline) -> f32 {

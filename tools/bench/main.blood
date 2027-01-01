@@ -3,7 +3,7 @@ namespace bench
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let args = std.os.args()
     if args.len() < 1 {
-        std.sys.Stdio.write_out("usage: bench settle | film STILL SCALE OUT X,Y,MS ... | screens FOLDER | score PNG SCALE [elsewhere] | save PNG | audit READ ... | inspect READ X Y | edge | blood | band | study LOG\n")?
+        std.sys.Stdio.write_out("usage: bench settle | film STILL SCALE OUT X,Y,MS ... | screens FOLDER | score PNG SCALE [elsewhere] | save PNG | look READ ... | audit READ ... | inspect READ X Y | edge | blood | band | study LOG\n")?
         return 2
     }
     provide { nick.mac.Mac, std.mem.Arena, std.tasks.PoolTasks } {
@@ -13,6 +13,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
             "screens" => write_screens(args[1])?
             "score" => { if !score(args[1], std.num.parse_f64(args[2])?, args.len() < 4)? { return 1 } }
             "save" => save(args[1])?
+            "look" => { for path in args[1..] { look(path)? } }
             "audit" => { for path in args[2..] { audit(path, args[1])? } }
             "things" => { for path in args[2..] { things(path, args[1])? } }
             "inspect" => inspect(args[1..])?

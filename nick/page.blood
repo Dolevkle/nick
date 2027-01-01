@@ -11,17 +11,18 @@ pub struct Page {
     priv blocks: Vec<Block>
     priv tables: Vec<Vec<Cell>>
     priv tabled: Vec<Block>
+    priv first_told: u64
     priv secrets: Secrets
     priv things: Option<Things>
     priv first_code: u64
 }
 
-pub fn Page.read(frame: FrameId, first: [Line], lines: [Line], found: [Vec<Cell>]) -> Page {
+pub fn Page.read(frame: FrameId, seen_first: [Line], seen: [Line], found: [Vec<Cell>]) -> Page {
+    let first = in_latin(seen_first)
+    let lines = in_latin(seen)
     let tables = [refill(cells, lines) for cells in found]
     let searched = blocks_of(lines)
     for block in blocks_of(first) { searched.push(block.clone()) }
-    for cells in found { for row in rows_as_lines(cells) { searched.push(Block { area: row.area, lines: [row.clone()] }) } }
-    for cells in tables { for row in rows_as_lines(cells) { searched.push(Block { area: row.area, lines: [row.clone()] }) } }
     let kept: Vec<Vec<Cell>> = []
     for cells in tables { if is_table(cells, lines) { kept.push(cells.clone()) } }
     let loose = [line.clone() for line in lines if !is_in_table(line, kept)]
@@ -34,11 +35,11 @@ pub fn Page.read(frame: FrameId, first: [Line], lines: [Line], found: [Vec<Cell>
     let secrets = Secrets.scan(searched)
     secrets.search_apart(lines)
     secrets.search_apart(first)
-    secrets.search_apart(cells_as_lines(found))
-    secrets.search_apart(cells_as_lines(tables))
+    for cells in tables { secrets.search_cells(cells, lines) }
+    for cells in found { secrets.search_cells(cells, []) }
     let tabled: Vec<Block> = []
     for cells in kept { for c in cells { if written_in(lines, c.area) is .Some(b) { tabled.push(b) } } }
-    Page { frame, first_code: blocks.len(), blocks, tables: kept, tabled, secrets, things: .None }
+    Page { frame, first_code: blocks.len(), blocks, first_told: kept.len(), tables: kept, tabled, secrets, things: .None }
 }
 
 pub fn Page.with_things(p: Page, things: Things) -> Page {
@@ -52,12 +53,14 @@ pub fn Page.with_flows(p: Page, nodes: [Node], unit: i64) -> Page {
     let words = word_areas(blocks)
     for a in word_areas(p.tabled) { words.push(a) }
     let told = shown(told_by_app(nodes, unit), words)
-    if told.is_empty() { return p.clone() }
+    let grids = grids_told(nodes, words, unit)
+    if told.is_empty() && grids.is_empty() { return p.clone() }
     let tables: Vec<Vec<Cell>> = []
     let tabled: Vec<Block> = []
     let torn: Vec<Line> = []
-    for cells in p.tables {
-        let is_false = !is_real(cells, nodes) && (is_torn(cells, told) || is_cards(cells))
+    for i in 0..p.tables.len() {
+        let cells = p.tables[i]
+        let is_false = i >= p.first_told || meets(grids, cells) || !is_real(cells, nodes) && (is_torn(cells, told) || is_cards(cells))
         for b in p.tabled {
             if !table_area(cells).contains(b.area.middle()) { continue }
             if is_false { for l in b.lines { torn.push(l.clone()) } } else { tabled.push(b.clone()) }
@@ -65,11 +68,29 @@ pub fn Page.with_flows(p: Page, nodes: [Node], unit: i64) -> Page {
         if !is_false { tables.push(cells.clone()) }
     }
     for b in blocks_of(torn) { blocks.push(b.clone()) }
-    blocks = flowing(blocks, told)
+    blocks = cut_at_borders(blocks, grids)
+    let first_told = tables.len()
+    let lines: Vec<Line> = []
+    let said: Vec<Word> = []
+    for b in blocks { for l in b.lines { for w in l.words { said.push(w.clone()) } } }
+    let held = held_by(nodes, said, unit)
+    let is_over = drawn_over(nodes, held, said, grids)
+    let at: u64 = 0
+    for b in blocks { for l in b.lines {
+        let words = [l.words[i].clone() for i in 0..l.words.len() if !is_over[at + i]]
+        at += l.words.len()
+        if !words.is_empty() { lines.push(Line { room: l.room, ..Line.from_words(move words) }) }
+    } }
+    lines.sort_by { a, b => reading_order(a.area, b.area) }
+    for cells in grids { tables.push(worded(cells, lines)) }
+    let listings = listings_in(nodes, said, held, unit)
+    blocks = flowing(without_listings(blocks, said, listings), told)
+    for l in listings { for b in numbers_apart(listing_block(l, said)) { blocks.push(b.clone()) } }
     let secrets = p.secrets.joined(Secrets.scan(blocks))
+    for cells in tables[first_told..] { secrets.search_cells(cells, lines) }
     let first_code = blocks.len()
     for b in p.blocks[p.first_code..] { blocks.push(b.clone()) }
-    Page { blocks, first_code, tables, tabled, secrets, ..p.clone() }
+    Page { blocks, first_code, tables, tabled, first_told, secrets, ..p.clone() }
 }
 
 pub fn Page.with_codes(p: Page, codes: [Word]) -> Page {
@@ -96,8 +117,32 @@ priv const SAME_PICK: i64 = 12
 
 pub fn Item.is_like(a: Item, b: Item) -> bool { is_same_box(a.area, b.area, SAME_PICK) }
 
+priv fn Page.seat_at(p: Page, at: Pixel) -> Option<Item> {
+    let best: Option<Item> = .None
+    for i in p.first_told..p.tables.len() {
+        for k in 0..p.tables[i].len() {
+            let c = p.tables[i][k]
+            if !c.area.contains(at) || best is .Some(b) && b.area.size() <= c.area.size() { continue }
+            best = .Some(Item { id: i.to_u32(), kind: .Table, area: c.area, part: .Cell { index: k.to_u32() } })
+        }
+    }
+    best
+}
+
+priv fn Page.cell_at(p: Page, at: Pixel) -> Option<Item> {
+    let seat = p.seat_at(at)?
+    let .Cell { index } = seat.part else { return .None }
+    if p.tables[seat.id.to_u64()][index.to_u64()].text.is_empty() { .None } else { .Some(seat) }
+}
+
+priv fn Page.row_at(p: Page, items: [Item], at: Pixel) -> Option<Item> {
+    let table = p.seat_at(at) ?? hit([i for i in items if i.kind == .Table], at, 0)?
+    p.cells_at(Item { part: .Whole, ..table }, .Row, at)
+}
+
 priv fn Page.thing_at(p: Page, at: Pixel) -> Option<Item> {
     let area = p.things?.at(at)?
+    if p.cell_at(at) is .Some(cell) && (is_same_box(cell.area, area, SAME_PICK) || holds(cell.area, area)) && p.things?.is_plain(cell.area, [a for a in word_areas(p.blocks) if cell.area.contains(a.middle())]) { return .Some(cell) }
     for size in [Size.Paragraph, Size.Word] {
         let item = hit(p.items(), at, 0) ?? break
         let part = p.part_at(item, size, at)
@@ -151,6 +196,8 @@ priv fn Page.text_at(p: Page, at: Pixel) -> Option<Item> {
 
 priv fn Page.pick_open(p: Page, items: [Item], size: Size, at: Pixel, reach: i64) -> Option<Item> {
     if size != .Whole && p.code_at(at) is .Some(code) { return .Some(code) }
+    if size == .Row { return p.row_at(items, at) }
+    if size == .Whole && p.seat_at(at) is .Some(cell) { return .Some(Item { area: table_area(p.tables[cell.id.to_u64()]), part: .Whole, ..cell }) }
     let told: Option<Item> = if size == .Whole || size == .Part { .None } else { p.text_at(at) }
     if size != .Thing && told is .Some(item) { return .Some(p.part_at(item, size, at)) }
     let near = hit(items, at, reach)
@@ -159,6 +206,7 @@ priv fn Page.pick_open(p: Page, items: [Item], size: Size, at: Pixel, reach: i64
     if size == .Whole && !(near is .Some(item) && item.kind == .Table) && p.whole_at(at) is .Some(item) { return .Some(item) }
     let part: Option<Item> = if size == .Whole || size == .Thing { .None } else { p.part_of_thing(at) }
     if part is .Some(item) {
+        if size != .Part && item.kind != .Text && near is .Some(n) && p.has_line_at(n, at) { return .Some(p.part_at(n, size, at)) }
         if size == .Part || item.kind != .Text { return .Some(item) }
         return .Some(p.part_at(item, size, at))
     }
@@ -168,6 +216,12 @@ priv fn Page.pick_open(p: Page, items: [Item], size: Size, at: Pixel, reach: i64
     if near is .Some(item) && !item.area.clipped(t.area).is_empty() { return .Some(p.part_at(p.kept_inside(item, t.area), size, at)) }
     let held = p.inside_thing(items, at) ?? near?
     .Some(p.part_at(held, size, at))
+}
+
+priv fn Page.has_line_at(p: Page, item: Item, at: Pixel) -> bool {
+    if item.kind != .Text { return false }
+    for l in p.blocks[item.id.to_u64()].lines { if l.area.contains(at) { return true } }
+    false
 }
 
 priv fn Page.part_of_thing(p: Page, at: Pixel) -> Option<Item> {
@@ -223,7 +277,6 @@ priv fn is_smaller(a: Item, b: Item) -> bool {
 }
 
 pub fn Page.next_size(p: Page, items: [Item], from: Item, size: Size, at: Pixel, reach: i64, is_down: bool) -> Size {
-    if !is_down && size == .Thing && from.part is .Cell { .. } { return .Line }
     let held = size
     while true {
         let next = if is_down { held.smaller() } else { held.larger() }
@@ -393,23 +446,6 @@ priv fn is_in_table(line: Line, tables: [Vec<Cell>]) -> bool {
     false
 }
 
-priv fn cells_as_lines(tables: [Vec<Cell>]) -> Vec<Line> {
-    let out: Vec<Line> = []
-    for cells in tables { for c in cells { if !c.text.is_empty() { out.push(Line.from_words([Word { text: c.text.clone(), area: c.area }])) } } }
-    out
-}
-
-priv fn rows_as_lines(cells: [Cell]) -> Vec<Line> {
-    let last: u64 = 0
-    for c in cells { last = std.num.max(last, std.num.min(c.row, MAX_TABLE_SIDE)) }
-    let out: Vec<Line> = []
-    for row in 0..last + 1 {
-        let words = [Word { text: c.text.clone(), area: c.area } for c in cells if c.row == row && !c.text.is_empty()]
-        if !words.is_empty() { out.push(Line.from_words(move words)) }
-    }
-    out
-}
-
 pub fn Page.frame(p: Page) -> FrameId { p.frame }
 
 pub fn Page.secrets(p: Page) -> Secrets { p.secrets.clone() }
@@ -421,8 +457,14 @@ pub fn Page.cells(p: Page, index: u64) -> Option<Vec<Cell>> { if index < p.table
 pub fn Page.items(p: Page) -> Vec<Item> {
     let out: Vec<Item> = []
     for i in 0..p.blocks.len() { out.push(Item { id: i.to_u32(), kind: .Text, area: p.blocks[i].area }) }
-    for i in 0..p.tables.len() { out.push(Item { id: i.to_u32(), kind: .Table, area: table_area(p.tables[i]) }) }
+    for i in 0..p.first_told { out.push(Item { id: i.to_u32(), kind: .Table, area: table_area(p.tables[i]) }) }
     out
+}
+
+priv fn nearest_word(words: [Area], at: Pixel) -> Option<u64> {
+    let on_row = [i for i in 0..words.len() if words[i].y <= at.y && at.y < words[i].bottom()]
+    if on_row.is_empty() { return nearest(words, at) }
+    .Some(on_row[nearest([words[i] for i in on_row], at)?])
 }
 
 priv fn nearest(areas: [Area], at: Pixel) -> Option<u64> {
@@ -468,12 +510,12 @@ pub fn Page.rows_in(p: Page, item: Item) -> Vec<Area> {
 priv fn Page.words_at(p: Page, item: Item, size: Size, at: Pixel) -> Option<Item> {
     let layout = p.block(item.id.to_u64())?.layout()
     let held = if item.part is .Words { from, to } { Run { from: from.to_u64(), to: to.to_u64() } } else { Run { from: 0, to: layout.words.len() } }
-    let word = held.from + nearest([w.area for w in layout.words[held.from..held.to]], at)?
+    let word = held.from + nearest_word([w.area for w in layout.words[held.from..held.to]], at)?
     let run = match size {
         .Whole => Run { from: 0, to: layout.words.len() }
         .Paragraph | .Part | .Thing => holding(layout.paragraphs(), word)
         .Sentence => holding(layout.sentences(holding(layout.paragraphs(), word)), word)
-        .Line => holding(layout.strips(), word)
+        .Line | .Row => holding(layout.strips(), word)
         .Word => Run { from: word, to: word + 1 }
     }
     run = Run { from: std.num.max(run.from, held.from), to: std.num.min(run.to, held.to) }

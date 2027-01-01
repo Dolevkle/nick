@@ -4,7 +4,7 @@ namespace nick
 pub enum ItemKind { Text, Table, Object, Thing }
 
 @derive(Copy, Eq, Show)
-pub enum Size { Whole, Thing, Part, Paragraph, Sentence, Line, Word }
+pub enum Size { Whole, Row, Thing, Part, Paragraph, Sentence, Line, Word }
 
 @derive(Copy, Eq, Hash, Show)
 pub enum Slice {
@@ -24,7 +24,8 @@ pub struct Item {
 
 pub fn Size.smaller(s: Size) -> Size {
     match s {
-        .Whole => .Thing
+        .Whole => .Row
+        .Row => .Thing
         .Thing => .Part
         .Part => .Paragraph
         .Paragraph => .Sentence
@@ -40,7 +41,8 @@ pub fn Size.larger(s: Size) -> Size {
         .Sentence => .Paragraph
         .Paragraph => .Part
         .Part => .Thing
-        .Thing | .Whole => .Whole
+        .Thing => .Row
+        .Row | .Whole => .Whole
     }
 }
 

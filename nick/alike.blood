@@ -1,0 +1,71 @@
+namespace nick
+
+priv const LOOK_ALIKES: str = "АAВBЕEКKМMНHОOРPСCТTУYХXІIЈJЅSаaеeоoрpсcуyхxіiјjѕsкkмmтtвbнhгrпnиuЗ3з3Б6б6"
+priv const TRUE_TWINS: str = "АВЕКМНОРСТУХІЈЅаеорсухіјѕ"
+priv const CODE_MARKS: str = "‹<›>“\"”\"‘'’'–-—-−-⅛%⅜%⅝%⅞%⅙%⅚%⅓%⅔%"
+
+priv fn twin_of(c: std.text.Char, pairs: str) -> Option<std.text.Char> {
+    let was: Option<std.text.Char> = .None
+    for p in pairs.chars() {
+        if was is .Some(w) {
+            if w == c { return .Some(p) }
+            was = .None
+        } else { was = .Some(p) }
+    }
+    .None
+}
+
+priv fn is_cyrillic(c: std.text.Char) -> bool { c >= '\u{400}' && c < '\u{530}' }
+
+priv fn is_all_ascii(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b > 127 { return false } }
+    true
+}
+
+priv fn swapped(text: str, pairs: str) -> str {
+    if is_all_ascii(text) { return text.clone() }
+    let out = ""
+    for c in text.chars() { std.text.push_char(mut out, twin_of(c, pairs) ?? c) }
+    out
+}
+
+priv fn speaks_cyrillic(lines: [Line]) -> bool {
+    for l in lines { for w in l.words {
+        if is_all_ascii(w.text) { continue }
+        for c in w.text.chars() { if is_cyrillic(c) && twin_of(c, LOOK_ALIKES).is_none() { return true } }
+    } }
+    false
+}
+
+priv fn is_mixed(text: str) -> bool {
+    let was_latin = false
+    for c in text.chars() {
+        if c == '-' || is_cyrillic(c) && twin_of(c, LOOK_ALIKES).is_none() { return false }
+        was_latin = c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+    }
+    was_latin
+}
+
+priv fn is_disguised(text: str) -> bool {
+    let has_loose = false
+    for c in text.chars() {
+        if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' { return true }
+        if is_cyrillic(c) && !is_sign_of(TRUE_TWINS, c) { has_loose = true }
+    }
+    !has_loose
+}
+
+priv fn in_digits(text: str) -> str {
+    if !text.contains("O") { return text.clone() }
+    let d = std.bytes.of_str(text)
+    let has_point = false
+    for i in 0..d.len() {
+        if d[i] == '.' || d[i] == ',' { has_point = true } else if !(d[i] >= '0' && d[i] <= '9' || d[i] == 'O' || d[i] == '-' || d[i] == '%' || d[i] == 'f' && i + 1 == d.len()) { return text.clone() }
+    }
+    if has_point && text.len() > 2 { text.replace("O", "0") } else { text.clone() }
+}
+
+priv fn in_latin(lines: [Line]) -> Vec<Line> {
+    let is_foreign = speaks_cyrillic(lines)
+    [Line { words: [Word { text: in_digits(if is_foreign && !is_mixed(w.text) || !is_disguised(w.text) { w.text.clone() } else { swapped(w.text, LOOK_ALIKES) }), area: w.area } for w in l.words], ..l.clone() } for l in lines]
+}

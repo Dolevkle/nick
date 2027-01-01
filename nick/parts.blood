@@ -129,7 +129,7 @@ priv fn strips_of(l: Layout) -> Vec<Strip> {
     for i in 0..l.words.len() {
         let is_last = i + 1 == l.words.len()
         let is_row_end = is_last || l.words[i + 1].row != l.words[i].row
-        let is_gap = !is_row_end && !l.is_code && is_far(l.words[i].area, word_text(l, i), l.words[i + 1].area, word_text(l, i + 1), STRIP_GAP)
+        let is_gap = !is_row_end && !l.is_code && !(l.words[i].piece.is_some() && l.words[i].piece == l.words[i + 1].piece) && is_far(l.words[i].area, word_text(l, i), l.words[i + 1].area, word_text(l, i + 1), STRIP_GAP)
         if !is_row_end && !is_gap { continue }
         let is_alone = is_row_end && (from == 0 || l.words[from - 1].row != l.words[i].row)
         let run = Run { from, to: i + 1 }

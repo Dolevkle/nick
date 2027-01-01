@@ -33,6 +33,11 @@ has one owner, and the three things Nick is about are the three things `pkg/ui` 
 | `grid`, `table` | Finding tables Apple misses. Rows, merged cells, tab separated text and HTML | `grids_in`, `Table.from_cells` |
 | `things` | What counts as one thing: an event, a message, a cell, a card, a button | `Things.read`, `Things.choice`, `Things.part` |
 | `flow` | Which words an app shows as one text, and which tables are only text laid out in a grid | `Page.arranged` |
+| `told` | Tables an app lists itself: their cells, and which words stand in each | `Page.with_flows` |
+| `listing` | Code an app shows: its rows, its indents and the width of a letter | `Page.with_flows` |
+| `relook` | A second look at code, and how two readings of one row become one | `Page.code_sheets`, `Page.with_code_read` |
+| `shape` | Telling thin signs in code apart by how they are drawn | `Page.with_code_read` |
+| `alike` | Letters that look the same in two alphabets, and zeros read as the letter O | `Page.read` |
 | `look` | How each word is drawn, so a name, a time and a text can be told apart | `Page.passages` |
 | `figure` | Cutting charts and pictures from a flat background | `figures_in`, `Picture.clean_edges` |
 | `secret` | Finding emails and card numbers | `Secrets.scan` |
@@ -114,9 +119,44 @@ The app's list also says which words are one text. Spacing cannot: a title above
 can stand equally far apart. `flow` joins the text pieces an app reports when they read on, across links and bold words,
 and gives every word to the piece whose box fits the words best. Pieces never join across list entries, table rows,
 buttons or links side by side. A box that holds only a few words for its size is hidden behind something, so it is left
-out. Words the app says nothing about, and code, stay as the spacing put them. A paragraph, sentence, line or word is
+out. Words the app says nothing about stay as the spacing put them. A paragraph, sentence, line or word is
 then taken from the nearest text, even on top of a picture or a card. `nick/flow_model_tests.blood` checks that no
 answer from the apps brings a hidden detail back, loses a code or loses a word, in any order.
+
+**Tables.** When an app lists rows and cells, `told` takes its word for them and drops the table found in the pixels on
+the same spot. The first pick is the cell, one scroll up is the row, and the next is the whole table. A word Apple read
+across a border is cut at the border. Words a menu draws over the table stay out of it, and a word read twice counts
+once. Before this, scrolling to a word gave a cell and nothing gave a row of an app's table.
+
+A private detail in a cell is hidden where its words stand. The whole cell is hidden when a word that any reading hid
+would still show in the copied text. Counting the details was not enough: of two addresses in one cell, a later reading
+could get one wrong, and the count still matched. That hole was also there for tables found in the pixels.
+
+**Code.** An app reports code as many small pieces of text. `listing` calls them code when they start on an even grid, the
+way letters of one width do. It then knows the width of a letter, so it can put the indents back. A few pieces that
+share a row with a sentence are left to the sentence. An explanation beside the code has another font and stays out.
+
+Apple's reader is weakest on code, because rows stand close and it expects words. Making code larger did not help. Pulling
+the rows apart did. So `relook` cuts each row out, leaves two row heights of its own paper color between them, and reads
+the sheet again. The two readings are then lined up letter by letter. A bracket or another mark beats a letter, and a word
+that is as wide as its letters beats one that is not. Words keep the place of the first look. Private details are searched
+in the merged text and in all the second look saw, also across two rows, because tests found addresses that only the
+second look could read. Letters more than three places apart are never taken for the same one.
+
+Both looks still confuse thin signs: `//` with `11`, `i8` with `18`, `[j]` with `ljl`. So `shape` looks at the ink. The
+letter grid says where each sign stands. A slash leans, an i has a gap under its dot, and a bracket has two arms on one
+side. Only a sign read as 1, l, I, i or a bar can change, and only when the row has as many inked places as signs. A
+bracket also needs its partner in the row, or `LIMIT 1` becomes `LIM[T 1`. Doing
+it word by word when the count is off was tried and gained nothing.
+
+The second look costs 0.10 to 0.15 seconds on a page with code. It runs only in the close reading, after the glow
+already works, so it delays nothing the person waits for.
+
+A decorator such as `@app.get("/")` is not half an address. The price is that an address which breaks before its @ and is
+followed directly by an opening bracket and a quote is not hidden.
+
+Apple sometimes gives Cyrillic letters for Latin ones. A word is put back when it also holds a Latin letter, or when each
+of its letters looks exactly like a Latin one. So `Москва` on an English page stays as it is.
 
 `Things.choice` starts at the smallest box under the pointer and climbs while the next box still means one thing. It
 stops at a list, a button or a solid plate. An empty slot in a ruled grid is not a thing. The first choice comes from pixels, and the app's answer joins when it
@@ -482,53 +522,57 @@ adds two pretend screens. A pretend screen is made by macOS in software, so it s
 
 `tools/audit/run.sh` grabs from saved screens of public sites and compares with the text in the page, through the same
 steps as the app. `shoot.mjs` takes the screens, `clean.py` drops pictures that Chrome tiled and rows nobody can see,
-and `read.sh` reads the screens. `clean.py` needs `numpy` and `pillow`. `tools/audit/drag.sh` films a hover and a drag.
+`read.sh` reads the screens, and `run.sh` gives code its second look and scores. `clean.py` needs `numpy` and `pillow`.
+`tools/audit/drag.sh` films a hover and a drag.
 
 ```sh
-node tools/audit/shoot.mjs tools/audit/exam.txt build/audit/exam
-python3 tools/audit/clean.py build/audit/exam
-tools/audit/read.sh exam
-tools/audit/run.sh exam now app
+node tools/audit/shoot.mjs tools/audit/unseen.txt build/audit/unseen 0 1 table,code
+python3 tools/audit/clean.py build/audit/unseen
+tools/audit/read.sh unseen
+tools/audit/run.sh unseen now app
 ```
 
-The last word is `app` with the Accessibility permission, `pixels` without it, and `words` for the older score that
-skipped how the app picks. The 76% for paragraphs in earlier versions of this page was such a score.
+The last word of `shoot.mjs` also takes a screen of the first table and the first code on a page. The last word of `run.sh`
+is `app` with the Accessibility permission, `pixels` without it, and `words` for the older score that skipped how the
+app picks.
 
-The exam is 143 screens of 75 sites from `tools/audit/exam.txt`. Nobody looked at them until the code for paragraphs was
-frozen. One rule, about the nearest text, came after and left paragraphs the same. The sites have now been seen, so a
-later change needs new ones.
+Nick was tuned on the sites in `sites.txt`, `exam.txt` and `grids.txt`. The sites in `unseen.txt` were chosen after the
+code was frozen and scored once: 339 screens of 122 sites. Nothing was changed to raise this score, and the rules of the
+score stayed as they were. Four rules in `listing` that gained nothing were deleted after it, and a review led to safer
+hiding in cells and code. The same sites then gave the same score, and 93.6% for code. They have now been seen, so a later
+change needs new ones.
 
-| Grabbed from the exam, with Accessibility | Before | Now |
-|---|---|---|
-| A paragraph, 414 | 75.6% | 95.4% |
-| A sentence | 81.6% | 96.0% |
-| A row of prose | 90.6% | 96.6% |
-| A row of one or a few words | 83.0% | 88.8% |
-| A single thing, such as a title | 85.1% | 86.5% |
-| A word | 90.3% | 92.0% |
-| A table cell | 62.7% | 62.7% |
-| A picture, 66 | 48.5% | 48.5% |
-| A table row, 50 | 0% | 0% |
-| A row of code, 72 | 48.6% | 47.2% |
+| Grabbed from unseen sites, with Accessibility | Before | Now | Now, 95 times in 100 |
+|---|---|---|---|
+| A table cell, 552 on 21 sites | 62.9% | 99.1% | 98.0 to 100% |
+| A table row, 218 on 20 sites | 15.6% | 100% | not known, no miss |
+| A row of code, 1,371 on 70 sites | 39.1% | 93.3% | 89.1 to 96.8% |
+| A paragraph, 1,085 on 111 sites | 94.7% | 94.7% | 91.0 to 97.4% |
 
-With 414 paragraphs the true score can be about 2 points higher or lower. These are `Sampled`, not proved. Without
-the permission nothing changed, and a paragraph is right 67.6% of the time. On the screens used for tuning a paragraph is
-right 88.3% of the time, mostly because 22 of 342 are in Hebrew, which Apple's reader does not know. The pages come from
-Chrome's own tree, not from the tree macOS hands Nick.
+The range counts sites and not rows, because rows of one page fail together. These are `Sampled`, not proved. The score
+compares letters and digits and skips most signs, so a wrong bracket in code does not count. The pages come from
+Chrome's own tree, not from the tree macOS hands Nick. Without the permission a paragraph is right about two times in
+three, and tables and code gain nothing from this work.
+
+Of the 92 rows of code that were missed, 33 hold signs Apple's reader does not know: drawn table lines, arrows, emoji
+and other alphabets. The rest have many causes with a few rows each. Every one could be met with one more limit in
+`listing`, and the next set of sites would bring others. So the work stopped there.
 
 | What | Result |
 |---|---|
-| Private details that got out | 0 of 54 on clean screens, 0 of 18 on scans |
+| Private details that got out | 0 of 405 on made-up screens, 0 of 18 on scans |
 | Code, seven tuned looks | 0% wrong characters on six, 1.2% on one |
 | Code, three looks never tuned on | 0%, 1.3% and 4.3% |
 | Code window on top of a crowded one, 24 screens never tuned on | 16 exact, the worst 5% wrong |
-| Table cells, four tables | 0 of 112 wrong |
+| Table cells, four tables at five screen sizes | 6 of 560 wrong, all misread by Apple |
 | Shoe cut-outs, average edge error | 3.4 to 4.5% |
 | Drawn head with fine hair, average edge error | 14.4 to 14.9% |
 
 ## Known limits
 
 - Without the Accessibility permission, whole things and paragraphs on crowded web pages are right much less often.
+- Code keeps the signs Apple reads wrong, such as `OL` for `0L`. Code that a page does not report as even text, or that
+  holds drawn lines, can lose part of a row.
 - A bold run that fills a whole line can be cut from its paragraph. Apps report it exactly like a title above its text.
 - Without that permission, a part of a thing on a web page is reached with one scroll about half the time.
 - A card number split into three or more far lines, or with other text between its halves, is not found.

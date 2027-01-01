@@ -1,0 +1,208 @@
+namespace nick
+
+priv struct Drawn {
+    nodes: Vec<Node>
+    lines: Vec<Line>
+    cells: Vec<Vec<Area>>
+    texts: Vec<Vec<str>>
+}
+
+priv fn draw_told_table(mut t: std.Tape, is_stacked: bool, fewest: u64) -> Drawn {
+    let out = Drawn { nodes: [node_on(.Group, 0, SCREEN), node_on(.List, 1, Area { x: 20, y: 20, w: 560, h: 340 })], lines: [], cells: [], texts: [] }
+    let columns = 2 + t.pick(3)
+    let wide = 540 / columns.to_i64()
+    let y: i64 = 24
+    for r in 0..fewest + t.pick(3) {
+        let tall: i64 = if is_stacked { 30 * columns.to_i64() } else { 30 + t.pick(3).to_i64() * 12 }
+        if y + tall > 360 { break }
+        out.nodes.push(node_on(.Row, 2, Area { x: 24, y, w: 540, h: tall }))
+        out.cells.push([])
+        out.texts.push([])
+        for c in 0..columns {
+            let area = if is_stacked { Area { x: 24, y: y + c.to_i64() * 30, w: 540, h: 30 } } else { Area { x: 24 + c.to_i64() * wide, y, w: wide, h: tall } }
+            let text = "${["ant", "bee", "cow", "doe", "elk", "fox"][t.pick(6)]}$r$c"
+            let l = row(area.x + 8 + t.pick(20).to_i64(), area.y + 5, text)
+            out.nodes.push(node_on(.Cell, 3, area))
+            out.nodes.push(node_on(.Text, 4, l.area))
+            out.lines.push(l)
+            out.cells[r].push(area)
+            out.texts[r].push(text)
+        }
+        y += tall
+    }
+    out
+}
+
+priv fn said_at(page: Page, size: Size, at: Pixel) -> str {
+    let .Some(item) = picked(page, size, at) else { return "" }
+    let .Some(g) = sent(page, item, paper()) else { return "" }
+    told_by(g).trim().clone()
+}
+
+priv fn is_answered(d: Drawn, page: Page) -> bool {
+    for r in 0..d.cells.len() { for c in 0..d.cells[r].len() {
+        let at = d.cells[r][c].middle()
+        if said_at(page, .Thing, at) != d.texts[r][c] || said_at(page, .Row, at) != std.text.join(d.texts[r], "\t") { return false }
+    } }
+    let all = std.text.join([std.text.join(r, "\t") for r in d.texts], "\n")
+    said_at(page, .Whole, d.cells[0][0].middle()) == all
+}
+
+test "a table that an app tells gives its cell first, then the row, then all of it" {
+    verify.property(seed: 141, trials: 60) { mut t =>
+        let d = draw_told_table(mut t, false, 3)
+        is_answered(d, with_things_on(paper(), d.lines, d.nodes))
+    }
+}
+
+test "an empty cell of a table that an app tells still gives its row and the whole table" {
+    verify.property(seed: 148, trials: 40) { mut t =>
+        let d = draw_told_table(mut t, false, 3)
+        let r = t.pick(d.cells.len())
+        let c = t.pick(d.cells[r].len())
+        let hole = d.cells[r][c]
+        d.texts[r][c] = ""
+        let page = with_things_on(paper(), [l.clone() for l in d.lines if !hole.contains(l.area.middle())], [n for n in d.nodes if n.role != .Text || !hole.contains(n.area.middle())])
+        let all = std.text.join([std.text.join(row, "\t") for row in d.texts], "\n")
+        said_at(page, .Row, hole.middle()) == std.text.join(d.texts[r], "\t").trim() && said_at(page, .Whole, hole.middle()) == all.trim()
+    }
+}
+
+test "a table that an app stacks on a narrow page keeps each cell in its row" {
+    verify.property(seed: 142, trials: 40) { mut t =>
+        let d = draw_told_table(mut t, true, 2)
+        is_answered(d, with_things_on(paper(), d.lines, d.nodes))
+    }
+}
+
+test "a word read across the border of two cells is cut there, and no letter is lost" {
+    verify.property(seed: 143, trials: 60) { mut t =>
+        let d = draw_told_table(mut t, false, 3)
+        let r = t.pick(d.cells.len())
+        let edge = d.cells[r][1].x
+        let n = 3 + t.pick(4).to_i64()
+        let cut = Area { x: edge - n * 10, y: d.cells[r][0].y + 5, w: n * 20, h: 20 }
+        let left = "4444444"[..n.to_u64()].clone()
+        let right = "7777777"[..n.to_u64()].clone()
+        let lines = [l.clone() for l in d.lines if !(d.cells[r][0].contains(l.area.middle()) || d.cells[r][1].contains(l.area.middle()))]
+        lines.push(Line.from_words([Word { text: "$left$right", area: cut }]))
+        let page = page_of(lines).with_flows([n for n in d.nodes if n.role != .Text], 1)
+        said_at(page, .Row, d.cells[r][0].middle()).starts_with("$left\t$right")
+    }
+}
+
+test "a word read twice on one row stands once in its cell" {
+    verify.property(seed: 146, trials: 40) { mut t =>
+        let d = draw_told_table(mut t, false, 3)
+        let r = t.pick(d.cells.len())
+        let c = t.pick(d.cells[r].len())
+        let lines: Vec<Line> = []
+        for l in d.lines {
+            if !d.cells[r][c].contains(l.area.middle()) { lines.push(l.clone()); continue }
+            let again = Word { text: l.words[0].text.clone(), area: Area { x: l.area.x + 3, y: l.area.y + 1, w: l.area.w - 4, h: l.area.h - 5 } }
+            lines.push(Line.from_words([l.words[0].clone(), again]))
+        }
+        is_answered(d, with_things_on(paper(), lines, d.nodes))
+    }
+}
+
+test "words that a layer draws over a table stay out of its cells" {
+    verify.property(seed: 144, trials: 40) { mut t =>
+        let d = draw_told_table(mut t, false, 3)
+        let r = t.pick(d.cells.len())
+        let over = row(d.cells[r][0].x + 4, d.cells[r][0].bottom() - 9, "menu")
+        let nodes = d.nodes.clone()
+        nodes.push(node_on(.Text, 1, over.area))
+        let lines = d.lines.clone()
+        lines.push(over)
+        !said_at(page_of(lines).with_flows(nodes, 1), .Row, d.cells[r][1].middle()).contains("menu")
+    }
+}
+
+priv fn disguised(mut t: std.Tape, text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let twin: Option<std.text.Char> = .None
+        let pairs = [p for p in LOOK_ALIKES.chars()]
+        for i in 0..pairs.len() / 2 { if pairs[i * 2 + 1] == c && t.bool() { twin = .Some(pairs[i * 2]) } }
+        std.text.push_char(mut out, twin ?? c)
+    }
+    out
+}
+
+test "letters that only look Latin become Latin, and a page in Cyrillic keeps its own words" {
+    verify.property(seed: 145, trials: 200) { mut t =>
+        let plain = ["Type", "Maximum", "CPU", "tax", "Hotel", "epoch"][t.pick(6)].clone()
+        let odd = "${disguised(mut t, plain[..plain.len() - 1].clone())}${plain[plain.len() - 1..]}"
+        let own = ["Жизнь", "USB-порт", "Ёлка", "Юг"][t.pick(4)].clone()
+        let alone = in_latin([row(10, 10, odd)])
+        let beside = in_latin([row(10, 10, "Жизнь"), row(10, 40, own)])
+        let name = ["Москва", "Украина", "Анна", "Нева", "Россия"][t.pick(5)].clone()
+        alone[0].words[0].text == plain && beside[1].words[0].text == own && in_latin([row(10, 10, name)])[0].words[0].text == name
+    }
+}
+
+test "a zero read as a letter becomes a digit in a number, and letters elsewhere stay" {
+    verify.property(seed: 147, trials: 100) { mut t =>
+        let n = "${t.pick(90)}.${t.pick(9000) + 100}0"
+        let misread = ""
+        for c in n.chars() { if c == '0' && t.bool() { misread.push("O") } else { std.text.push_char(mut misread, c) } }
+        let other = ["O2", "H2O", "NO.", "O.K.", "O", "OL"][t.pick(6)].clone()
+        in_digits(misread) == n && in_digits(other) == other
+    }
+}
+
+test "a cell whose words stand in small boxes on one row is taken whole, wherever the pointer is" {
+    verify.property(seed: 148, trials: 30) { mut t =>
+        let d = draw_told_table(mut t, false, 3)
+        let p = paper()
+        let r = t.pick(d.cells.len())
+        let cell = d.cells[r][0]
+        let chips = [row(cell.x + 10, cell.y + 5, "INT"), row(cell.x + 70, cell.y + 5, "SET")]
+        let nodes: Vec<Node> = []
+        for n in d.nodes {
+            if n.role == .Text && cell.contains(n.area.middle()) { continue }
+            nodes.push(n)
+            if n.role != .Cell || n.area != cell { continue }
+            for l in chips {
+                let chip = Area { x: l.area.x - 6, y: l.area.y - 2, w: l.area.w + 12, h: l.area.h + 4 }
+                paint(mut p, chip, 205, 210, 220)
+                nodes.push(node_on(.Group, 4, chip))
+                nodes.push(node_on(.Text, 5, l.area))
+            }
+        }
+        let lines = [l.clone() for l in d.lines if !cell.contains(l.area.middle())]
+        for l in chips { lines.push(l.clone()) }
+        let page = with_things_on(p, lines, nodes)
+        for l in chips { if said_at(page, .Thing, l.area.middle()) != "INT SET" { return false } }
+        said_at(page, .Thing, Pixel { x: chips[0].area.right() + 9, y: cell.y + 15 }) == "INT SET"
+    }
+}
+
+test "two rows of a cell that were read as one line keep their order" {
+    verify.property(seed: 149, trials: 40) { mut t =>
+        let cell = Area { x: 40, y: 40, w: 200, h: 80 }
+        let upper = Word { text: "16,377", area: Area { x: 60 + t.pick(40).to_i64(), y: 46, w: 60, h: 22 } }
+        let lower = Word { text: "(6,323)", area: Area { x: 60 + t.pick(40).to_i64(), y: 78, w: 60, h: 22 } }
+        let line = Line.from_words(if t.bool() { [upper, lower] } else { [lower, upper] })
+        let found = read_apart([line], cell)
+        found.len() == 2 && found[0].words[0].text == "16,377" && found[1].words[0].text == "(6,323)"
+    }
+}
+
+test "boxes and words without a size never stop a page from being read" {
+    verify.property(seed: 149, trials: 120) { mut t =>
+        let d = draw_told_table(mut t, t.bool(), 3)
+        let code = draw_script(mut t, 40, 40)
+        let lines = if t.bool() { d.lines.clone() } else { code.lines.clone() }
+        let nodes = if t.bool() { d.nodes.clone() } else { rooted(code.nodes) }
+        let size = 0 - t.pick(2).to_i64()
+        let is_flat = t.bool()
+        for i in 1..nodes.len() { if t.pick(3) > 0 { nodes[i].area = if is_flat { Area { h: size, ..nodes[i].area } } else { Area { w: size, ..nodes[i].area } } } }
+        for c in d.cells { for a in c { if t.bool() { lines.push(Line.from_words([Word { text: "wicker", area: Area { x: a.x, y: a.y + 5, w: 0, h: 18 } }])) } } }
+        let page = with_things_on(paper(), lines, nodes)
+        let again = page.with_code_read(paper(), [w.clone() for w in lines[0].words])
+        for size in SIZES { let _ = picked(again, size, Pixel { x: t.pick(600).to_i64(), y: t.pick(400).to_i64() }) }
+        true
+    }
+}

@@ -9,6 +9,7 @@ priv const NOWHERE: Area = Area { x: 0, y: 0, w: 0, h: 0 }
 priv struct Heard {
     area: Area
     flow: u64
+    piece: u64
     off: i64 = 0
 }
 
@@ -53,7 +54,7 @@ priv fn join_kids(mut all: Vec<Stem>, at: u64, unit: i64) -> bool {
 
 priv fn shares_row(a: Area, b: Area, unit: i64) -> bool {
     let space = std.num.max(b.x - a.right(), a.x - b.right())
-    if same_row(a, b) { space <= unit * WIDEST_SPACE } else { space <= 0 && overlap(a.y, a.bottom(), b.y, b.bottom()) >= unit * LEAST_SHARED }
+    if same_row(a, b) { space <= std.num.max(unit * WIDEST_SPACE, std.num.min(a.h, b.h) * 2 / 3) } else { space <= 0 && overlap(a.y, a.bottom(), b.y, b.bottom()) >= unit * LEAST_SHARED }
 }
 
 priv fn is_level(a: Area, b: Area, unit: i64) -> bool {
@@ -80,6 +81,8 @@ priv fn reads_on(all: [Stem], kids: [u64], i: u64, unit: i64) -> bool {
     gap >= 0 - unit * LEAST_SHARED && gap <= (if a.role == b.role { most / 2 } else { most }) && is_inline(all, kids, i - 1, unit) && is_inline(all, kids, i, unit)
 }
 
+priv fn is_touching(a: Heard, b: Heard) -> bool { a.flow == b.flow && same_row(a.area, b.area) && (b.area.x - a.area.right()).abs() * 2 <= b.area.h }
+
 priv fn told_by_app(nodes: [Node], unit: i64) -> Vec<Heard> {
     let all = stems_of(nodes, unit)
     let out: Vec<Heard> = []
@@ -87,12 +90,13 @@ priv fn told_by_app(nodes: [Node], unit: i64) -> Vec<Heard> {
         if all[i].node.role != .Text { continue }
         let top = i
         while all[top].parent is .Some(p) && all[p].is_flow { top = p }
-        out.push(Heard { area: all[i].node.area, flow: all[top].flow })
+        let me = Heard { area: all[i].node.area, flow: all[top].flow, piece: out.len() }
+        out.push(if !out.is_empty() && is_touching(out[out.len() - 1], me) { Heard { piece: out[out.len() - 1].piece, ..me } } else { me })
     }
     out
 }
 
-priv fn Block.take(mut b: Block, line: Line, w: Word, is_new: bool) {
+priv fn take_word(mut b: Block, line: Line, w: Word, is_new: bool) {
     let last = b.lines.len() - std.num.min(b.lines.len(), 1)
     if is_new || !same_row(b.lines[last].words[b.lines[last].words.len() - 1].area, w.area) {
         b.lines.push(Line { room: line.room, ..Line.from_words([w.clone()]) })
@@ -131,12 +135,13 @@ priv fn shown(all: [Heard], words: [Area]) -> Vec<Heard> {
 }
 
 priv fn best_home(told: [Heard], at: Pixel) -> Option<u64> {
-    let best: Option<Heard> = .None
-    for h in told {
-        if !h.area.contains(at) || best is .Some(b) && (b.off, b.area.size()) <= (h.off, h.area.size()) { continue }
-        best = .Some(h)
+    let best: Option<u64> = .None
+    for i in 0..told.len() {
+        let h = told[i]
+        if !h.area.contains(at) || best is .Some(b) && (told[b].off, told[b].area.size()) <= (h.off, h.area.size()) { continue }
+        best = .Some(i)
     }
-    .Some((best?).flow)
+    best
 }
 
 priv fn is_next_word(a: Word, b: Word) -> bool { b.area.x - a.area.right() <= std.num.min(a.area.h, b.area.h) * 2 / 3 }
@@ -191,7 +196,7 @@ priv fn Flow.is_loose(f: Flow, told: [Heard]) -> bool {
         let a = words[i - 1].area
         let b = words[i].area
         let space = if words[i].row == words[i - 1].row { b.x - a.right() } else { b.y - a.bottom() }
-        if space <= std.num.max(a.h, b.h) * 3 / 2 { continue }
+        if space <= std.num.max(a.h, b.h) * 3 / 2 || words[i].piece.is_some() && words[i].piece == words[i - 1].piece { continue }
         let is_one = false
         for t in mine { if t.contains(a.middle()) && t.contains(b.middle()) { is_one = true } }
         if !is_one { return true }
@@ -222,10 +227,6 @@ priv fn poured(blocks: [Block], told: [Heard], loose: [u64]) -> (Vec<Block>, Vec
     let out: Vec<Block> = []
     let flows: Vec<Flow> = []
     for b in blocks {
-        if b.layout().is_code {
-            out.push(b.clone())
-            continue
-        }
         let rest = Block { lines: [], area: NOWHERE }
         for line in b.lines {
             let was: Option<u64> = .None
@@ -233,17 +234,17 @@ priv fn poured(blocks: [Block], told: [Heard], loose: [u64]) -> (Vec<Block>, Vec
             let found = [best_home(told, w.area.middle()) for w in line.words]
             fill(mut found, line.words)
             for i in 0..found.len() {
-                let flow: Option<u64> = if found[i] is .Some(id) && is_among(loose, id) { .None } else { found[i] }
+                let flow: Option<u64> = if found[i] is .Some(home) && !is_among(loose, told[home].flow) { .Some(told[home].flow) } else { .None }
                 let is_new = is_first || flow != was
                 is_first = false
                 was = flow
                 let .Some(id) = flow else {
-                    rest.take(line, line.words[i], is_new)
+                    take_word(mut rest, line, line.words[i], is_new)
                     continue
                 }
                 let at = for k in 0..flows.len() { if flows[k].id == id { break k } } else { flows.len() }
                 if at == flows.len() { flows.push(Flow { id, text: Block { lines: [], area: NOWHERE, is_told: true } }) }
-                flows[at].text.take(line, line.words[i], is_new)
+                take_word(mut flows[at].text, line, Word { piece: if found[i] is .Some(home) { .Some(told[home].piece.to_u32()) } else { .None }, ..line.words[i].clone() }, is_new)
             }
         }
         if !rest.lines.is_empty() { out.push(rest) }

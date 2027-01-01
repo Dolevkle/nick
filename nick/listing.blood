@@ -1,0 +1,292 @@
+namespace nick
+
+priv const FEWEST_TOKENS: u64 = 4
+priv const FEWEST_STARTS: u64 = 3
+priv const FEW_STARTS: u64 = 8
+priv const NARROWEST: i64 = 40
+priv const WIDEST: i64 = 60
+priv const FINEST: i64 = 10
+priv const SAME_START: i64 = 2
+priv const LEAST_PROSE: i64 = 5
+
+priv struct Listing {
+    letter: i64
+    rows: Vec<Span>
+    places: Vec<Area>
+    words: Vec<u64>
+}
+
+priv fn off_grid(length: i64, letter: i64) -> i64 {
+    let over = (length * 1000) % letter
+    std.num.min(over, letter - over)
+}
+
+priv fn middle_of(move all: Vec<i64>) -> i64 {
+    all.sort()
+    if all.is_empty() { 0 } else { all[all.len() / 2] }
+}
+
+priv fn starts_of(tokens: [Area], left: i64, unit: i64) -> Vec<i64> { [t.x - left for t in tokens if t.x - left > unit * SAME_START] }
+
+priv fn kinds_in(starts: [i64], unit: i64) -> u64 {
+    let sorted = starts.to_vec()
+    sorted.sort()
+    edges_of(sorted, unit * SAME_START).len()
+}
+
+priv fn touching(tokens: [Area], unit: i64) -> u64 {
+    let n: u64 = 0
+    for i in 1..tokens.len() {
+        let space = tokens[i].x - tokens[i - 1].right()
+        if (tokens[i].y - tokens[i - 1].y).abs() <= unit * 2 && space >= 0 - unit * 2 && space <= unit * 2 { n += 1 }
+    }
+    n
+}
+
+priv fn grid_letter(starts: [i64], tall: i64) -> Option<i64> {
+    let best: i64 = 0
+    let least: i64 = std.i64.MAX
+    let letter = tall * NARROWEST * 10
+    while letter <= tall * WIDEST * 10 {
+        let off: i64 = 0
+        for s in starts { off += off_grid(s, letter) }
+        if off < least {
+            least = off
+            best = letter
+        }
+        letter += FINEST
+    }
+    let wild: u64 = 0
+    for s in starts { if off_grid(s, best) * 4 > best { wild += 1 } }
+    let most: i64 = if starts.len() >= FEW_STARTS { 10 } else { 7 }
+    if least * 100 <= best * most * starts.len().to_i64() && wild * 20 <= starts.len() { .Some(best) } else { .None }
+}
+
+priv fn letters_read(words: [Word]) -> Vec<i64> {
+    [w.area.w * 100000 / (char_count(w.text) * 100 - 12) for w in words if char_count(w.text) >= 3 && !has_dense(w.text)]
+}
+
+priv fn is_even(letters: [i64], letter: i64) -> bool {
+    let near: i64 = 0
+    let spread: i64 = 0
+    for l in letters {
+        spread += (l - letter).abs() * 1000 / letter
+        if (l - letter).abs() * 100 < letter * 6 { near += 1 }
+    }
+    let n = letters.len().to_i64()
+    n >= 4 && near * 100 >= n * 95 && spread <= n * 12
+}
+
+priv fn has_prose(tokens: [Area], letter: i64, unit: i64) -> bool {
+    let odd: u64 = 0
+    for t in tokens { if t.w * 1000 >= letter * 8 && off_grid(t.w - unit, letter) * 3 > letter { odd += 1 } }
+    odd > 1
+}
+
+priv fn has_other_font(tokens: [Area], tall: i64, unit: i64) -> bool {
+    for t in tokens { if t.h - tall > unit * 2 && t.w > tall * LEAST_PROSE { return true } }
+    false
+}
+
+priv fn is_ruled(tokens: [Area], letter: i64, unit: i64) -> bool {
+    let off: i64 = 0
+    for t in tokens { off += off_grid(t.w - unit, letter) }
+    tokens.len() >= FEW_STARTS && off * 100 <= letter * 12 * tokens.len().to_i64()
+}
+
+priv fn cut_short(tokens: [Area], tall: i64, unit: i64) -> u64 {
+    let end = tokens[0].bottom()
+    for t in tokens { end = std.num.max(end, t.bottom()) }
+    let n: u64 = 0
+    for t in tokens { if t.h < tall - unit * 2 && t.bottom() >= end - unit { n += 1 } }
+    n
+}
+
+priv fn is_over(tokens: [Area], at: Pixel) -> bool {
+    for t in tokens { if t.contains(at) { return true } }
+    false
+}
+
+priv fn is_one_width(long: [Area], short: [Area], words: [Word], letter: i64) -> bool {
+    let letters = letters_read([w.clone() for w in words if is_over(long, w.area.middle()) && !is_over(short, w.area.middle())])
+    let usual = middle_of(letters.clone())
+    let near = [l for l in letters if (l - usual).abs() * 100 < usual * 6]
+    letters.is_empty() || near.len() * 4 >= letters.len() * 3 && usual * 100 >= letter * 94 && usual * 100 <= letter * 125
+}
+
+priv fn letter_in(tokens: [Area], words: [Word], unit: i64) -> Option<i64> {
+    let letters = letters_read(words)
+    let read = middle_of(letters.clone())
+    let tall = middle_of([t.h for t in tokens])
+    let level = [t for t in tokens if (t.h - tall).abs() <= unit * 2]
+    let short = [t for t in tokens if t.h * 2 <= tall * 3]
+    let long = [t for t in tokens if t.h * 2 > tall * 3]
+    let left = tokens[0].x
+    for t in tokens { left = std.num.min(left, t.x) }
+    let starts = starts_of(level, left, unit)
+    if level.len() >= FEWEST_TOKENS && touching(level, unit) > 1 && kinds_in(starts, unit) >= FEWEST_STARTS && grid_letter(starts, tall) is .Some(letter) {
+        let is_sure = is_ruled(level, letter, unit)
+        let others = cut_short(tokens, tall, unit) + (if is_sure { long.len() } else { 0 })
+        let is_read = if read == 0 { is_sure } else { read * 100 >= letter * 94 && read * 100 <= letter * (if is_sure { 125 } else { 110 }) }
+        if is_read && level.len() * 10 >= (tokens.len() - others) * 9 { return if has_prose(short, letter, unit) || has_other_font(short, tall, unit) || !is_one_width(long, short, words, letter) { .None } else { .Some(letter) } }
+    }
+    if read == 0 || tall * 1000 < read * 3 && (read < tall * NARROWEST * 10 || read > tall * WIDEST * 10) { return .None }
+    if is_even(letters, read) && !has_prose(short, read, unit) && !has_other_font(short, tall, unit) && is_one_width(long, short, words, read) { .Some(read) } else { .None }
+}
+
+priv fn is_near_row(rows: [Span], middle: i64, letter: i64) -> bool {
+    for r in rows { if (middle * 2 - r.from - r.to).abs() * 500 < letter { return true } }
+    false
+}
+
+priv fn rows_in(tokens: [Area], words: [Word], letter: i64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for t in tokens { if t.h * 1000 < letter * 3 && !is_near_row(out, t.middle().y, letter) { out.push(Span { from: t.y, to: t.bottom() }) } }
+    for w in words {
+        let y = w.area.middle().y
+        if !is_near_row(out, y, letter) { out.push(Span { from: y - letter / 1000, to: y + letter / 1000 }) }
+    }
+    out.sort_by { a, b => a.from.cmp(b.from) }
+    out
+}
+
+priv fn places_in(tokens: [Area], rows: [Span]) -> Vec<Area> {
+    let out: Vec<Area> = []
+    for r in rows {
+        let place = NOWHERE
+        let y = (r.from + r.to) / 2
+        for t in tokens { if t.y <= y && t.bottom() > y { place = place.joined(t) } }
+        if !place.is_empty() { out.push(Area { y: r.from, h: r.to - r.from, ..place }) }
+    }
+    out
+}
+
+priv fn in_code(text: str) -> str { swapped(text, CODE_MARKS).replace("»", ">>").replace("«", "<<").replace("…", "...") }
+
+priv fn listing_of(nodes: [Node], held: [Vec<u64>], words: [Word], unit: i64) -> Option<Listing> {
+    let tokens: Vec<Area> = []
+    let mine: Vec<u64> = []
+    for i in 0..nodes.len() {
+        if nodes[i].role == .Cell || nodes[i].role == .List || nodes[i].role == .Control { return .None }
+        if nodes[i].role != .Text || nodes[i].area.is_empty() { continue }
+        tokens.push(nodes[i].area)
+        for w in held[i] { mine.push(w) }
+    }
+    if mine.is_empty() { return .None }
+    let said = [words[i].clone() for i in mine]
+    let letter = letter_in(tokens, said, unit)?
+    let spoken = [nodes[i].area for i in 0..nodes.len() if nodes[i].role == .Text && !held[i].is_empty()]
+    for i in 0..nodes.len() { if nodes[i].role == .Text && held[i].is_empty() && !nodes[i].area.is_empty() { spoken.push(nodes[i].area) } }
+    let rows = rows_in(spoken, said, letter)
+    .Some(Listing { letter, rows, places: places_in(tokens, rows), words: mine })
+}
+
+priv fn reach_of(nodes: [Node], from: u64) -> u64 {
+    let to = from + 1
+    let top = nodes[from]
+    while to < nodes.len() && (nodes[to].depth > top.depth || top.role == .Text && nodes[to].depth == top.depth && (nodes[to].role == .Text || nodes[to].role == .Link)) { to += 1 }
+    to
+}
+
+priv fn held_by(nodes: [Node], words: [Word], unit: i64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = [[] for _ in nodes]
+    for k in 0..words.len() {
+        let at = words[k].area.middle()
+        let best: Option<u64> = .None
+        for i in 0..nodes.len() {
+            let a = nodes[i].area
+            if nodes[i].role != .Text || at.y < a.y - unit || at.y > a.bottom() + unit || at.x < a.x - unit || at.x > a.right() + unit { continue }
+            if best is .Some(b) && nodes[b].area.size() <= a.size() { continue }
+            best = .Some(i)
+        }
+        if best is .Some(i) { out[i].push(k) }
+    }
+    out
+}
+
+priv fn is_abreast(a: Area, b: Area) -> bool { same_row(a, b) && std.num.max(b.x - a.right(), a.x - b.right()) * 2 <= std.num.min(a.h, b.h) }
+
+priv fn is_in_prose(nodes: [Node], from: u64, to: u64) -> bool {
+    from > 0 && nodes[from - 1].role == .Text && is_abreast(nodes[from - 1].area, nodes[from].area) || to < nodes.len() && nodes[to].role == .Text && is_abreast(nodes[to - 1].area, nodes[to].area)
+}
+
+priv fn listings_in(nodes: [Node], words: [Word], held: [Vec<u64>], unit: i64) -> Vec<Listing> {
+    let out: Vec<Listing> = []
+    let i: u64 = 0
+    while i < nodes.len() {
+        let to = reach_of(nodes, i)
+        if !is_in_prose(nodes, i, to) && listing_of(nodes[i..to], held[i..to], words, unit) is .Some(l) {
+            out.push(l)
+            i = to
+            continue
+        }
+        let is_run = nodes[i].role == .Text
+        i += 1
+        while is_run && i < to && nodes[i].role == .Text { i += 1 }
+    }
+    out
+}
+
+priv fn Listing.put(l: Listing, w: Word, mut rows: Vec<Vec<Word>>) {
+    let y = w.area.middle().y * 2
+    let row: u64 = 0
+    for i in 1..l.rows.len() { if (y - l.rows[i].from - l.rows[i].to).abs() < (y - l.rows[row].from - l.rows[row].to).abs() { row = i } }
+    let top = std.num.max(w.area.y, l.rows[row].from)
+    let bottom = std.num.min(w.area.bottom(), l.rows[row].to)
+    rows[row].push(Word { text: in_code(w.text), area: if bottom > top { Area { y: top, h: bottom - top, ..w.area } } else { w.area } })
+}
+
+priv fn misread_by(w: Word, letter: i64) -> i64 { (w.area.w * 1000 - char_count(w.text) * letter).abs() }
+
+priv fn read_once(words: [Word], letter: i64) -> Vec<Word> {
+    let out: Vec<Word> = []
+    for w in words {
+        let last = out.len() - std.num.min(out.len(), 1)
+        let is_twice = !out.is_empty() && overlap(out[last].area.x, out[last].area.right(), w.area.x, w.area.right()) * 2 > std.num.min(out[last].area.w, w.area.w)
+        if !is_twice { out.push(w.clone()) } else if misread_by(w, letter) < misread_by(out[last], letter) { out[last] = w.clone() }
+    }
+    out
+}
+
+priv fn listing_block(l: Listing, all: [Word]) -> Block {
+    let rows: Vec<Vec<Word>> = [[] for _ in l.rows]
+    for i in l.words { l.put(all[i], mut rows) }
+    let out = Block { lines: [], area: NOWHERE, is_told: true, letter: l.letter, rows: l.places.clone() }
+    for found in rows {
+        if found.is_empty() { continue }
+        let words = found.clone()
+        words.sort_by { a, b => a.area.x.cmp(b.area.x) }
+        out.lines.push(Line.from_words(read_once(words, l.letter)))
+        out.area = out.area.joined(out.lines[out.lines.len() - 1].area)
+    }
+    out
+}
+
+priv fn numbers_apart(b: Block) -> Vec<Block> {
+    let parts = without_numbers(b)
+    if parts.len() < 2 { return [b.clone()] }
+    let edge = parts[0].area.right() + 1
+    let rows = [Area { x: std.num.max(r.x, edge), w: r.right() - std.num.max(r.x, edge), ..r } for r in b.rows if r.right() > edge]
+    [Block { rows: [], lines: parts[0].lines.clone(), area: parts[0].area, ..b.clone() }, Block { rows, lines: parts[1].lines.clone(), area: parts[1].area, ..b.clone() }]
+}
+
+priv fn without_listings(blocks: [Block], words: [Word], listings: [Listing]) -> Vec<Block> {
+    let is_taken: Vec<bool> = [false for _ in words]
+    for l in listings { for i in l.words { is_taken[i] = true } }
+    let out: Vec<Block> = []
+    let at: u64 = 0
+    for b in blocks {
+        let kept = Block { lines: [], area: NOWHERE }
+        let has_lost = false
+        for line in b.lines {
+            let is_new = true
+            for w in line.words {
+                if is_taken[at] { has_lost = true } else { take_word(mut kept, line, w, is_new) }
+                is_new = is_taken[at]
+                at += 1
+            }
+        }
+        if !has_lost { out.push(b.clone()) } else if !kept.lines.is_empty() { for c in blocks_of(kept.lines) { out.push(c.clone()) } }
+    }
+    out
+}

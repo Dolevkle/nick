@@ -3,6 +3,7 @@ namespace nick
 pub struct Word {
     pub text: str
     pub area: Area
+    pub piece: Option<u32> = .None
 }
 
 @derive(Copy)
@@ -29,6 +30,8 @@ pub struct Block {
     pub lines: Vec<Line>
     pub area: Area
     pub is_told: bool = false
+    pub letter: i64 = 0
+    pub rows: Vec<Area> = []
 }
 
 pub struct Layout {
@@ -44,6 +47,7 @@ pub struct Placed {
     pub from: u64
     pub to: u64
     pub area: Area
+    pub piece: Option<u32> = .None
 }
 
 pub fn Line.from_words(move words: Vec<Word>) -> Line {
@@ -238,7 +242,7 @@ priv fn spaces_in(gap: i64, width: i64) -> i64 { (gap * 1000 + width / 2) / widt
 
 pub fn Block.layout(b: Block) -> Layout {
     let rows = rows_of(b)
-    let width = fixed_width(rows)
+    let width: Option<i64> = if b.letter > 0 { .Some(b.letter) } else { fixed_width(rows) }
     let pitch = row_pitch(rows)
     let text = ""
     let placed: Vec<Placed> = []
@@ -259,11 +263,11 @@ pub fn Block.layout(b: Block) -> Layout {
             for _ in 0..std.num.min(spaces, 200) { text.push(" ") }
             let from = text.len()
             text.push(w.text)
-            placed.push(Placed { row: i, from, to: text.len(), area: w.area })
+            placed.push(Placed { row: i, from, to: text.len(), area: w.area, piece: w.piece })
             edge = w.area.right()
         }
     }
-    Layout { text, words: placed, is_told: b.is_told, is_code: width.is_some() && (rows.len() > 1 || long_words(rows) >= FEW_WORDS && is_marked(rows)) }
+    Layout { text, words: placed, is_told: b.is_told, is_code: b.letter > 0 || width.is_some() && (rows.len() > 1 || long_words(rows) >= FEW_WORDS && is_marked(rows)) }
 }
 
 priv fn long_words(rows: [Line]) -> u64 {

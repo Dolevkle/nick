@@ -1,0 +1,140 @@
+namespace nick
+
+priv const GLYPH: i64 = 9
+priv const LEAD: i64 = 22
+
+priv const SCRIPT: [str; 10] = [
+    "fn main() {", "    let boats = [3, 5, 8];", "    for b in boats {", "        sail(b, \"north\");", "    }", "}",
+    "if tide == low && wind > 4 {", "    wait(tide);", "  return boats[0] + 1;", "// the harbour is small",
+]
+
+priv struct Script {
+    rows: Vec<str>
+    nodes: Vec<Node>
+    lines: Vec<Line>
+}
+
+priv fn letters_at(from: u64, to: u64, x: i64, y: i64) -> Area { Area { x: x + from.to_i64() * GLYPH, y, w: (to - from).to_i64() * GLYPH, h: 18 } }
+
+priv fn words_in_code(text: str, x: i64, y: i64) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let at: u64 = 0
+    for part in text.split(" ") {
+        if !part.is_empty() { out.push(Word { text: part.clone(), area: Area { w: part.len().to_i64() * GLYPH - 1, ..letters_at(at, at + part.len(), x, y) } }) }
+        at += part.len() + 1
+    }
+    out
+}
+
+priv fn draw_script(mut t: std.Tape, x: i64, y: i64) -> Script {
+    let out = Script { rows: [], nodes: [node_on(.Group, 1, Area { x, y, w: 300, h: 8 * LEAD })], lines: [] }
+    let from = t.pick(10)
+    for i in 0..6 + t.pick(3) {
+        let text = SCRIPT[(from + i) % 10].clone()
+        let top = y + i.to_i64() * LEAD
+        let words = words_in_code(text, x, top)
+        for w in words {
+            let half = w.text.len() / 2
+            let is_split = half > 0 && t.bool()
+            if is_split {
+                out.nodes.push(node_on(.Text, 2, Area { w: half.to_i64() * GLYPH, ..w.area }))
+                out.nodes.push(node_on(.Text, 2, Area { x: w.area.x + half.to_i64() * GLYPH, w: (w.text.len() - half).to_i64() * GLYPH, ..w.area }))
+            } else { out.nodes.push(node_on(.Text, 2, Area { w: w.area.w + 1, ..w.area })) }
+        }
+        out.lines.push(Line.from_words(words))
+        out.rows.push(text)
+    }
+    out
+}
+
+priv fn rooted(nodes: [Node]) -> Vec<Node> {
+    let out = [node_on(.Group, 0, SCREEN)]
+    for n in nodes { out.push(n) }
+    out
+}
+
+test "code that an app tells gives each row as it was typed, and all of it with its indents" {
+    verify.property(seed: 151, trials: 60) { mut t =>
+        let code = draw_script(mut t, 40, 40)
+        let page = with_things_on(paper(), code.lines, rooted(code.nodes))
+        for i in 0..code.rows.len() { if said_at(page, .Line, code.lines[i].area.middle()) != code.rows[i].trim() { return false } }
+        let all = said_at(page, .Whole, code.lines[0].area.middle())
+        for r in code.rows { if !all.contains(r.trim()) { return false } }
+        true
+    }
+}
+
+test "code cut off by the end of its box still gives each row as it was typed" {
+    verify.property(seed: 154, trials: 60) { mut t =>
+        let code = draw_script(mut t, 40, 40)
+        let last = code.lines[code.lines.len() - 1].area.y
+        let nodes = [if n.area.y == last { Node { area: Area { h: 7, ..n.area }, ..n } } else { n } for n in code.nodes]
+        let page = with_things_on(paper(), code.lines, rooted(nodes))
+        for i in 0..code.rows.len() - 1 { if said_at(page, .Line, code.lines[i].area.middle()) != code.rows[i].trim() { return false } }
+        true
+    }
+}
+
+priv fn spoiled(mut t: std.Tape, lines: [Line]) -> Vec<Line> {
+    let out = [l.clone() for l in lines]
+    let at = t.pick(out.len())
+    let words = out[at].words.clone()
+    let k = t.pick(words.len())
+    match t.pick(3) {
+        0 => if words.len() > 1 { words = [words[i].clone() for i in 0..words.len() if i != k] }
+        1 => words[k].text = words[k].text.replace("[", "I").replace("{", "1").replace("(", "l")
+        _ => if words[k].text.len() > 3 { words[k].text = "x" }
+    }
+    out[at] = Line.from_words(move words)
+    out
+}
+
+test "of two looks at the same code the better one wins in every row, whichever came first" {
+    verify.property(seed: 152, trials: 80) { mut t =>
+        let code = draw_script(mut t, 40, 40)
+        let worse = spoiled(mut t, code.lines)
+        let (first, second) = if t.bool() { (worse, code.lines.clone()) } else { (code.lines.clone(), worse) }
+        let again: Vec<Word> = []
+        for l in second { for w in l.words { again.push(w.clone()) } }
+        let page = with_things_on(paper(), first, rooted(code.nodes)).with_code_read(paper(), again)
+        for i in 0..code.rows.len() { if said_at(page, .Line, code.lines[i].area.middle()) != code.rows[i].trim() { return false } }
+        true
+    }
+}
+
+test "rows pulled apart for a second look come back to where they were" {
+    verify.property(seed: 153, trials: 40) { mut t =>
+        let code = draw_script(mut t, 40, 40)
+        let p = paper()
+        let page = with_things_on(p, code.lines, rooted(code.nodes))
+        let sheets = page.code_sheets(p)
+        let back: Vec<Word> = []
+        for s in sheets {
+            let top: i64 = 0
+            let shown: Vec<Line> = []
+            for r in s.rows {
+                for l in code.lines { if same_row(l.area, r) { shown.push(Line.from_words([Word { text: w.text.clone(), area: Area { x: w.area.x - r.x + r.h, y: top + r.h + w.area.y - r.y, ..w.area } } for w in l.words])) } }
+                top += r.h * 3
+            }
+            for w in s.placed(shown) { back.push(w.clone()) }
+        }
+        let all: Vec<Word> = []
+        for l in code.lines { for w in l.words { all.push(w.clone()) } }
+        ["${w.area} ${w.text}" for w in back] == ["${w.area} ${w.text}" for w in all]
+    }
+}
+
+test "an explanation beside the code is not taken with a row of it" {
+    verify.property(seed: 155, trials: 60) { mut t =>
+        let code = draw_script(mut t, 340, 40)
+        let said = ["The", "harbour", "is", "small", "so", "boats", "wait"]
+        let note = Line.from_words([Word { text: said[i].clone(), area: Area { x: 20 + i.to_i64() * 38, y: 38, w: 34, h: 24 } } for i in 0..said.len()])
+        let nodes: Vec<Node> = [node_on(.Group, 1, Area { x: 0, y: 30, w: 700, h: 300 }), node_on(.Text, 2, note.area)]
+        for n in code.nodes { nodes.push(Node { depth: n.depth + 1, ..n }) }
+        let lines = code.lines.clone()
+        lines.push(note)
+        let page = with_things_on(paper(), lines, rooted(nodes))
+        for i in 0..code.rows.len() { if said_at(page, .Line, code.lines[i].area.middle()) != code.rows[i].trim() { return false } }
+        true
+    }
+}

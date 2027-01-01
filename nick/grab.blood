@@ -57,6 +57,14 @@ pub fn Grab.from_block(page: Page, index: u64, part: Slice) -> Option<Grab> {
     .Some(Grab { flavors: [Flavored { flavor: .Text, bytes: std.bytes.of_str(hide_secrets(text)) }], hidden })
 }
 
+priv fn Secrets.slips(s: Secrets, blocks: [Block], text: str, cell: Area) -> bool {
+    let shown = text.replace("\n", " ").split(" ")
+    for b in blocks { for l in b.lines { for w in l.words {
+        if cell.contains(w.area.middle()) && s.touches(w.area) && shown.contains(w.text) { return true }
+    } } }
+    false
+}
+
 pub fn Grab.from_table(page: Page, index: u64, part: Slice) -> Option<Grab> {
     let cells = page.cells(index)?
     let secrets = page.secrets()
@@ -72,7 +80,8 @@ pub fn Grab.from_table(page: Page, index: u64, part: Slice) -> Option<Grab> {
         if !is_wanted { continue }
         let found = find_secrets(c.text).len()
         let known = secrets.count_in(c.area)
-        let text = if known > found || secrets.is_in_field(c.area) { HIDDEN.clone() } else { hide_secrets(c.text) }
+        let shown = hide_secrets(c.text)
+        let text = if known > found || secrets.covers(c.area) || secrets.is_in_field(c.area) || secrets.slips(page.blocks, shown, c.area) || secrets.slips(page.tabled, shown, c.area) { HIDDEN.clone() } else { shown }
         hidden += std.num.max(found, known)
         if part is .Cell { .. } { return .Some(Grab { flavors: [Flavored { flavor: .Text, bytes: std.bytes.of_str(text) }], hidden }) }
         let is_row = part is .Row { .. }
@@ -131,7 +140,7 @@ priv fn Page.said_in(p: Page, area: Area) -> Vec<Said> {
             }
         }
     }
-    for i in 0..p.tables.len() {
+    for i in 0..p.first_told {
         for row in rows_inside(p.tables[i], area) {
             let text = ""
             for k in row {
