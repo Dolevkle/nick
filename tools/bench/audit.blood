@@ -38,17 +38,27 @@ priv fn text_of(page: nick.Page, item: nick.Item) -> str {
     let grab: Option<nick.Grab> = match item.kind {
         .Text => nick.Grab.from_block(page, item.id.to_u64(), item.part)
         .Table => nick.Grab.from_table(page, item.id.to_u64(), item.part)
-        .Object | .Thing => .None
+        .Object => .None
+        .Thing => nick.Grab.from_thing(nick.Cutout { frame: page.frame(), at: nick.Pixel { x: item.area.x, y: item.area.y }, picture: nick.Picture.blank(item.area.w, item.area.h) }, page, item.area)
     }
     if grab is .Some(g) { for f in g.flavors() { if f.flavor == .Text { return std.text.from_utf8_lossy(f.bytes) } } }
     ""
 }
 
+priv fn page_of(path: str, seen: Reading, mode: str) -> nick.Page needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let page = nick.Page.read(nick.FrameId { turn: 1, display: 0 }, seen.first, seen.lines, seen.tables)
+    if mode == "words" { return page }
+    let .Ok(picture) = try image.decode(std.sys.Fs.read(path.replace(".read", ".png"))?, image.Caps {}) else { return page }
+    let p = nick.Picture { width: picture.w.to_i64(), height: picture.h.to_i64(), rgba: picture.pixels }
+    let nodes = if mode == "pixels" { [] } else { nodes_of(std.sys.Fs.read_text(path.replace(".read", ".tree"))?)? }
+    page.arranged(p, nodes, 2)
+}
+
 priv fn flat(text: str) -> str { text.replace("\n", " ⏎ ").replace("\t", " ⇥ ") }
 
-priv fn audit(path: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+priv fn audit(path: str, mode: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let seen = load(path)?
-    let page = nick.Page.read(nick.FrameId { turn: 1, display: 0 }, seen.first, seen.lines, seen.tables)
+    let page = page_of(path, seen, mode)?
     let items = seen.things.clone()
     for item in page.items() { items.push(item) }
     let parts = path.split("/")
@@ -58,13 +68,33 @@ priv fn audit(path: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoE
         let got = ""
         let result = "nothing"
         let on = "-"
-        if nick.hit(items, at, 44) is .Some(item) {
+        if page.pick(items, if w.kind == "picture" { .Whole } else { size_of(w.kind) }, at, 44) is .Some(item) {
             on = "${item.kind}"
-            got = text_of(page, page.part_at(item, size_of(w.kind), at))
+            got = text_of(page, item)
             result = if w.kind == "picture" { if item.kind == .Object { "right" } else { "text" } } else { verdict(w.text, got) }
+        }
+        if w.kind.starts_with("whole") {
+            let found = reached(page, items, at, w.text)
+            std.sys.Stdio.write_out("$name\t$found-${w.kind}\t${if found == "never" { "wrong" } else { "right" }}\t${w.x.to_i64()},${w.y.to_i64()}\t${w.text}\t\t$on\n")?
         }
         std.sys.Stdio.write_out("$name\t${w.kind}\t$result\t${w.x.to_i64()},${w.y.to_i64()}\t${w.text}\t${flat(got)}\t$on\n")?
     }
+}
+
+priv fn reached(page: nick.Page, items: [nick.Item], at: nick.Pixel, want: str) -> str {
+    let size = nick.Size.Thing
+    let .Some(held) = page.pick(items, size, at, 44) else { return "never" }
+    let steps: u64 = 0
+    while true {
+        if verdict(want, text_of(page, held)) == "right" { return if steps == 0 { "first" } else { "later" } }
+        let next = page.next_size(items, held, size, at, 44, true)
+        let .Some(found) = page.pick(items, next, at, 44) else { return "never" }
+        if next == size || steps > 6 { return "never" }
+        size = next
+        held = found
+        steps += 1
+    }
+    "never"
 }
 
 priv fn shared_part(a: nick.Area, b: nick.Area) -> i64 {
@@ -139,17 +169,13 @@ priv fn things(path: str, asked: str) needs { std.sys.Stdio, std.sys.Fs } fails 
     let is_deep = asked.starts_with("parts-")
     let mode = asked.replace("parts-", "")
     let seen = load(path)?
-    let page = nick.Page.read(nick.FrameId { turn: 1, display: 0 }, seen.first, seen.lines, seen.tables)
+    let plain = nick.Page.read(nick.FrameId { turn: 1, display: 0 }, seen.first, seen.lines, seen.tables)
     let .Ok(picture) = try image.decode(std.sys.Fs.read(path.replace(".read", ".png"))?, image.Caps {}) else { return }
     let p = nick.Picture { width: picture.w.to_i64(), height: picture.h.to_i64(), rgba: picture.pixels }
-    let t0 = std.perf.now_ns()
-    let shapes = nick.shapes_in(p, 2)
-    let t1 = std.perf.now_ns()
-    if mode == "tree" { shapes = nick.Shapes { plates: [], marks: [], strokes: [] } }
     let nodes = if mode == "pixels" { [] } else { nodes_of(std.sys.Fs.read_text(path.replace(".read", ".tree"))?)? }
-    let found = nick.Things.read(page, shapes, page.passages(p, nodes), nodes, p.bounds(), 2)
-    let t3 = std.perf.now_ns()
-    let held = page.with_things(found)
+    let t0 = std.perf.now_ns()
+    let page = plain.arranged(p, nodes, 2)
+    let t1 = std.perf.now_ns()
     for row in std.sys.Fs.read_text(path.replace(".read", ".truth"))?.lines() {
         let parts = row.split("\t")
         if parts.len() < 11 || parts[0].starts_with("part ") != is_deep { continue }
@@ -157,12 +183,13 @@ priv fn things(path: str, asked: str) needs { std.sys.Stdio, std.sys.Fs } fails 
         for part in parts[1..11] { n.push((std.num.parse_f64(part)? * 2.0).to_i64()) }
         let wanted = [nick.Area { x: n[2], y: n[3], w: n[4], h: n[5] }, nick.Area { x: n[6], y: n[7], w: n[8], h: n[9] }]
         let at = nick.Pixel { x: n[0], y: n[1] }
-        let got = if mode == "today" { today(page, at) } else { found.at(at) }
+        let first: Option<nick.Area> = if page.pick(page.items(), .Thing, at, 0) is .Some(item) { .Some(item.area) } else { .None }
+        let got = if mode == "today" { today(plain, at) } else { first }
         let result = if got is .Some(a) { thing_verdict(a, wanted) } else { "nothing" }
         if is_deep {
-            let steps = steps_down(held, at)
+            let steps = steps_down(page, at)
             got = if steps.is_empty() { .None } else { .Some(steps[0].area) }
-            result = if found.at(at) is .Some(a) && thing_verdict(a, wanted) == "right" { "right" } else if got is .Some(a) { thing_verdict(a, wanted) } else { "nothing" }
+            result = if first is .Some(a) && thing_verdict(a, wanted) == "right" { "right" } else if got is .Some(a) { thing_verdict(a, wanted) } else { "nothing" }
             for i in 1..steps.len() { if result != "right" && !result.starts_with("later") && thing_verdict(steps[i].area, wanted) == "right" { result = "later ${i + 1}" } }
         }
         let a = got ?? nick.Area { x: 0, y: 0, w: 0, h: 0 }
@@ -176,7 +203,7 @@ priv fn things(path: str, asked: str) needs { std.sys.Stdio, std.sys.Fs } fails 
             let count: u64 = 0
             for y in 1..12i64 { for x in 1..12i64 {
                 let t = std.perf.now_ns()
-                let _ = held.pick(items, size, nick.Pixel { x: x * p.width / 12, y: y * p.height / 12 }, 44)
+                let _ = page.pick(items, size, nick.Pixel { x: x * p.width / 12, y: y * p.height / 12 }, 44)
                 let took = std.perf.now_ns() - t
                 slowest = std.num.max(slowest, took)
                 all += took
@@ -184,7 +211,8 @@ priv fn things(path: str, asked: str) needs { std.sys.Stdio, std.sys.Fs } fails 
             } }
             std.sys.Stdio.eprintln("$size usual ${all / count / 1000} us, slowest ${slowest / 1000} us")
         }
- std.sys.Stdio.eprintln("shapes ${(t1 - t0) / 1000} group ${(t3 - t1) / 1000} pick ${(std.perf.now_ns() - t3) / 1000}") }
+        std.sys.Stdio.eprintln("arranged in ${(t1 - t0) / 1000} us, picked in ${(std.perf.now_ns() - t1) / 1000} us")
+    }
 }
 
 priv fn inspect(args: [str]) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {

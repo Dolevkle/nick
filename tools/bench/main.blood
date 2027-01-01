@@ -13,7 +13,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
             "screens" => write_screens(args[1])?
             "score" => { if !score(args[1], std.num.parse_f64(args[2])?, args.len() < 4)? { return 1 } }
             "save" => save(args[1])?
-            "audit" => { for path in args[1..] { audit(path)? } }
+            "audit" => { for path in args[2..] { audit(path, args[1])? } }
             "things" => { for path in args[2..] { things(path, args[1])? } }
             "inspect" => inspect(args[1..])?
             "edge" => std.sys.Fs.write(nick.mac.EDGE_PATH, std.bytes.of_str(nick.mac.edge()))?

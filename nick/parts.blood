@@ -141,7 +141,7 @@ priv fn strips_of(l: Layout) -> Vec<Strip> {
 
 pub fn Layout.paragraphs(l: Layout) -> Vec<Run> {
     if l.words.is_empty() { return [] }
-    if l.is_code { return [Run { from: 0, to: l.words.len() }] }
+    if l.is_code || l.is_told { return [Run { from: 0, to: l.words.len() }] }
     let strips = strips_of(l)
     let out: Vec<Run> = []
     let from: u64 = 0

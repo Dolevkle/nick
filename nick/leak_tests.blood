@@ -94,7 +94,7 @@ priv fn tables_page(lines: [Line], tables: [Vec<Cell>], nodes: [Node], box: Area
     paint(mut p, box, 230, 240, 255)
     for l in lines { for w in l.words { paint(mut p, w.area, if is_private(w.text) { 201 } else { 1 }, 2, 3) } }
     let page = Page.read(FRAME, lines, lines, tables)
-    page.with_things(Things.read(page, shapes_in(p, 1), page.passages(p, nodes), nodes, SCREEN, 1))
+    page.arranged(p, nodes, 1)
 }
 
 priv fn painted_table(lines: [Line], tables: [Vec<Cell>], nodes: [Node], box: Area) -> (Page, Picture) {

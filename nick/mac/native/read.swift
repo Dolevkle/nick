@@ -7,7 +7,7 @@ typealias PageDone = @Sendable @convention(c) (UnsafeMutableRawPointer?, UnsafeP
 
 private struct Sheet {
   static let fields = 12
-  static let text: Int32 = 0, cell: Int32 = 1, turned: Int32 = 2, tile: Int32 = 3
+  static let text: Int32 = 0, cell: Int32 = 1, turned: Int32 = 2, tile: Int32 = 3, code: Int32 = 4
   var marks: [Int32] = []
   var letters: [UInt8] = []
   let width: Double
@@ -48,7 +48,7 @@ private struct Frame: Sendable {
   let context: UInt
 }
 
-private let triesToSettle = 3, soundShare = 92
+private let triesToSettle = 3, soundShare = 98
 private let compiledModels = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
   .appending(path: "\(Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)/com.apple.e5rt.e5bundlecache")
 
@@ -136,6 +136,13 @@ private func addTables(to sheet: inout Sheet, _ frame: Frame) async {
   }
 }
 
+private func addCodes(to sheet: inout Sheet, _ found: [BarcodeObservation]) {
+  for (number, code) in found.enumerated() {
+    guard let text = code.payloadString else { continue }
+    sheet.add(kind: Sheet.code, group: number, text: text, box: code.boundingBox.cgRect)
+  }
+}
+
 private final class Answer: Sendable {
   let sheet = Mutex<Sheet?>(nil)
 }
@@ -186,9 +193,11 @@ public func nick_read_part(_ wide: Int64, _ tall: Int64, _ rgba: UnsafePointer<U
 func readPage(_ image: CGImage, _ context: UnsafeMutableRawPointer?, _ done: @escaping PageDone) {
   let frame = Frame(image: image, context: UInt(bitPattern: context))
   let task = Task.detached(priority: .userInitiated) {
+    async let codes = DetectBarcodesRequest().perform(on: image)
     var sheet = await readText(frame)
     report(sheet, frame, done, isLast: false)
     await addTables(to: &sheet, frame)
+    addCodes(to: &sheet, (try? await codes) ?? [])
     report(sheet, frame, done, isLast: true)
   }
   running.withLock { $0.append((task, .now)) }

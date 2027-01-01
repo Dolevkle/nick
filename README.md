@@ -23,6 +23,7 @@ picture, a scan, a video call. It is written in [Blood](https://github.com/anoma
 
 - **Text and code** as text. Code keeps its line breaks and indentation.
 - **Tables** as rows and columns that a spreadsheet understands.
+- **QR codes and barcodes** as the link or the number they hold.
 - **Objects**, such as a shoe in a photo, cut out without the background.
 - **Whole things**, such as an event, a message or a card, and the parts inside them.
 

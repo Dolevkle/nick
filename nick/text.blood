@@ -28,12 +28,14 @@ pub struct Line {
 pub struct Block {
     pub lines: Vec<Line>
     pub area: Area
+    pub is_told: bool = false
 }
 
 pub struct Layout {
     pub text: str
     pub words: Vec<Placed>
     pub is_code: bool
+    pub is_told: bool
 }
 
 @derive(Copy)
@@ -261,7 +263,7 @@ pub fn Block.layout(b: Block) -> Layout {
             edge = w.area.right()
         }
     }
-    Layout { text, words: placed, is_code: width.is_some() && (rows.len() > 1 || long_words(rows) >= FEW_WORDS && is_marked(rows)) }
+    Layout { text, words: placed, is_told: b.is_told, is_code: width.is_some() && (rows.len() > 1 || long_words(rows) >= FEW_WORDS && is_marked(rows)) }
 }
 
 priv fn long_words(rows: [Line]) -> u64 {

@@ -15,8 +15,7 @@ priv fn stage(wide: i64, tall: i64) -> Picture {
 priv fn paper() -> Picture { stage(SCREEN.w, SCREEN.h) }
 
 priv fn with_things_on(p: Picture, lines: [Line], nodes: [Node]) -> Page {
-    let page = page_of(lines)
-    page.with_things(Things.read(page, shapes_in(p, 1), page.passages(p, nodes), nodes, p.bounds(), 1))
+    page_of(lines).arranged(p, nodes, 1)
 }
 
 priv fn picked(p: Page, size: Size, at: Pixel) -> Option<Item> { p.pick(p.items(), size, at, 0) }

@@ -130,6 +130,22 @@ priv fn busy_screen(seed: u64, name: str) -> Screen {
     Screen { name: "code-$name", html, truth: code.clone() }
 }
 
+priv const DRAWN: [(str, str, str, str); 3] = [
+    ("Scan for the tides", "width:210px;height:210px", "https://example.com/tides?day=5&boat=2", "iVBORw0KGgoAAAANSUhEUgAAAB8AAAAfAQAAAAA31SuUAAAApklEQVR42gGbAGT/AP////8AgIDiAwC+n877AKLk9osAop0WiwCixxaLAL7f5vsAgKqqAwD/rs//AKRpgtMAx+WyOwDaTb/nAIMnajsA/iLHzwDThiLjAIbVgWMAqR75twCObuEXAM3Ge0cAqLB7rwDl1BUvANLEiA8A/6PrgwCAnpKXAL6E658AosMYLwCih2ebAKKC92sAvu86FwCAjzL3AP/////2lk1RNvc6OAAAAABJRU5ErkJggg=="),
+    ("Write to the harbour master", "width:210px;height:210px", nick.HIDDEN, "iVBORw0KGgoAAAANSUhEUgAAAB8AAAAfAQAAAAA31SuUAAAApklEQVR42gGbAGT/AP////8AgLROAwC+vHL7AKKY8osAouZCiwCikWaLAL7s/vsAgKqqAwD/+uP/ALA0EaMA75bnHwCcZu9vAOXCWtMA/Jz6dwDvM86rAJwuUxsAyRi5AwDUD3t3AI3P448AiqiSewCfnTFHAICd6C8A/6mDvwCAhTK/AL6xo5cAopUQFwCimqnXAKLqrAMAvvl+CwCAuYE/AP////+HDUubMfpHwgAAAABJRU5ErkJggg=="),
+    ("Parcel number", "width:330px;height:80px", "NICK-4006381", "iVBORw0KGgoAAAANSUhEUgAAAKUAAAABAQAAAACX3VOPAAAAH0lEQVR42mP4f7rK0nrdU4tNxkkdnrPOZyTmPJr/HwB+GQu6UXh9CQAAAABJRU5ErkJggg=="),
+]
+
+priv fn drawn_screen() -> Screen {
+    let html = ""
+    let truth = ""
+    for (title, size, says, image) in DRAWN {
+        html.push("<div style='display:inline-block;margin:0 24px 24px 0'><img style='$size;image-rendering:pixelated' src='data:image/png;base64,$image'><p>$title</p></div>")
+        truth.push("$title\n$says\n")
+    }
+    Screen { name: "drawn-codes", html: page(html), truth }
+}
+
 priv fn screens() -> Vec<Screen> {
     let out: Vec<Screen> = []
     for i in 0..LOOKS.len() {
@@ -140,6 +156,7 @@ priv fn screens() -> Vec<Screen> {
     }
     for seed in [41u64, 42, 43, 45] { out.push(busy_screen(seed, "busy-$seed")) }
     for seed in [61u64, 62, 63, 64] { out.push(busy_screen(seed, "held-busy-$seed")) }
+    out.push(drawn_screen())
     out.push(table_screen(11, "lined", "", true))
     out.push(table_screen(12, "bare", "bare", false))
     out.push(table_screen(13, "held-dark", "dark", true))

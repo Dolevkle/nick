@@ -139,6 +139,11 @@ pub fn Page.passages(page: Page, p: Picture, nodes: [Node]) -> Vec<Area> {
     for b in all {
         let l = b.layout()
         if l.words.is_empty() { continue }
+        if l.is_told && l.words.len() > SHORT_TEXT && l.words[0].row != l.words[l.words.len() - 1].row {
+            for i in 0..told.len() { if mostly_holds(b.area, told[i]) { heard[i] = true } }
+            out.push(run_area(l.words, Run { from: 0, to: l.words.len() }))
+            continue
+        }
         if l.is_code {
             for whole in l.paragraphs() { out.push(run_area(l.words, whole)) }
             continue

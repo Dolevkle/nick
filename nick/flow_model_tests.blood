@@ -1,0 +1,156 @@
+namespace nick
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Split { Drawn, Apart, Whole }
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Grouped {
+    shape: Split = .Drawn
+    last: Split = .Drawn
+    has_code: bool = false
+    has_met: bool = false
+    hides: bool = false
+    shows_code: bool = false
+    is_intact: bool = true
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Reply { Silence, Apart, Whole }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum News {
+    Hear { answer: Reply }
+    FindCode
+    MeetEarlier
+}
+
+@derive(Copy, Eq)
+priv enum Blunder { None, ForgetsDetails, DropsCodes, SilenceUndoes, TakesOnlyTold }
+
+@derive(Copy)
+priv struct Grouping { fault: Blunder = .None }
+
+priv fn split_by(answer: Reply) -> Split { if answer == .Whole { .Whole } else { .Apart } }
+
+priv fn heard(f: Blunder, g: Grouped, answer: Reply) -> Grouped {
+    if answer == .Silence { return if f == .SilenceUndoes { Grouped { shape: .Drawn, ..g } } else { g } }
+    Grouped {
+        shape: split_by(answer)
+        last: split_by(answer)
+        hides: g.hides && f != .ForgetsDetails
+        shows_code: g.shows_code && f != .DropsCodes
+        is_intact: g.is_intact && f != .TakesOnlyTold
+        ..g
+    }
+}
+
+priv fn undone(move name: str) -> verify.FailureId { verify.FailureId.invariant("flow", .Custom(name)) }
+
+impl verify.Model<Grouped, News> for Grouping {
+    fn init(_m: Self, mut out: Vec<Grouped>) { out.push(Grouped {}) }
+    fn actions(_m: Self, _s: Grouped, mut out: Vec<News>) {
+        for answer in [Reply.Silence, .Apart, .Whole] { out.push(.Hear { answer }) }
+        out.push(.FindCode)
+        out.push(.MeetEarlier)
+    }
+    fn step(m: Self, s: Grouped, a: News) -> Option<Grouped> {
+        match a {
+            .Hear { answer } => .Some(heard(m.fault, s, answer))
+            .FindCode => if s.has_code { .None } else { .Some(Grouped { has_code: true, shows_code: true, ..s }) }
+            .MeetEarlier => .Some(Grouped { has_met: true, hides: true, ..s })
+        }
+    }
+    fn check(_m: Self, g: Grouped, mut broken: Vec<verify.FailureId>) {
+        if g.has_met && !g.hides { broken.push(undone("a found detail shows again")) }
+        if g.has_code && !g.shows_code { broken.push(undone("a code can no longer be picked")) }
+        if !g.is_intact { broken.push(undone("a word was lost")) }
+        if g.shape != g.last { broken.push(undone("no answer undid an answer")) }
+    }
+}
+
+impl verify.Named<News> for Grouping {
+    fn action_name(_m: Self, a: News) -> str { "$a" }
+}
+
+priv const OVER: Area = Area { x: 60, y: 60, w: 300, h: 16 }
+priv const UNDER: Area = Area { x: 60, y: 120, w: 280, h: 16 }
+priv const DETAIL: Area = Area { x: 600, y: 60, w: 150, h: 16 }
+priv const SPOT: Area = Area { x: 600, y: 300, w: 90, h: 90 }
+
+priv struct RealPage {
+    page: Page
+    seen: Grouped
+    forgets: bool
+}
+
+priv fn two_lines() -> Page { page_of([Line.from_words([Word { text: "small boats", area: OVER }]), Line.from_words([Word { text: "turn at noon", area: UNDER }])]) }
+
+priv fn replied(answer: Reply) -> Vec<Node> {
+    match answer {
+        .Silence => []
+        .Apart => [node_on(.Group, 0, ROOM), node_on(.Text, 1, OVER), node_on(.Text, 1, UNDER)]
+        .Whole => [node_on(.Group, 0, ROOM), node_on(.Text, 1, OVER.joined(UNDER))]
+    }
+}
+
+impl verify.Sut<Grouped, News> for RealPage {
+    fn reset(mut sut: Self) {
+        sut.page = two_lines()
+        sut.seen = Grouped {}
+    }
+    fn apply(mut sut: Self, a: News) fails { verify.Refused } {
+        match a {
+            .Hear { answer } => {
+                sut.page = sut.page.with_flows(replied(answer), 1)
+                if answer != .Silence { sut.seen.last = split_by(answer) }
+                if sut.forgets { sut.page = Page { secrets: Secrets.scan([]), ..sut.page.clone() } }
+            }
+            .FindCode => {
+                if sut.seen.has_code { fail verify.Refused {} }
+                sut.page = sut.page.with_codes([Word { text: "https://example.com", area: SPOT }])
+                sut.seen.has_code = true
+            }
+            .MeetEarlier => {
+                sut.page = sut.page.still_hiding(page_of([Line.from_words([Word { text: "jane@example.com", area: DETAIL }])]))
+                sut.seen.has_met = true
+            }
+        }
+    }
+    fn observe(sut: Self) -> Grouped {
+        let first = sut.page.block(0)
+        let is_told = first is .Some(b) && b.is_told
+        let text = grabbed(sut.page, .Paragraph, OVER.middle())
+        let all = spoken(sut.page)
+        Grouped {
+            shape: if !is_told { .Drawn } else if text == "small boats turn at noon" { .Whole } else { .Apart }
+            hides: sut.page.secrets().count_in(DETAIL) > 0
+            shows_code: grabbed(sut.page, .Paragraph, SPOT.middle()) == "https://example.com"
+            is_intact: all.len() == (if sut.seen.has_code { 3 } else { 2 })
+            ..sut.seen
+        }
+    }
+}
+
+priv fn grouping(fault: Blunder) -> verify.Proof<News> { verify.spec<Grouping, Grouped, News>(Grouping { fault }).try_explore(.{ name: "flow", deadlock: true }).verdict }
+
+test "whatever the apps answer and in whatever order, details stay hidden, codes stay and no word is lost" {
+    let space = verify.spec<Grouping, Grouped, News>(Grouping {}).explore(.{ name: "flow", deadlock: true })
+    assert space.is_exhausted()
+    assert space.states_len() == 12
+}
+
+test "the real page does what its model says on every edge" {
+    let sp = verify.spec<Grouping, Grouped, News>(Grouping {})
+    let real = RealPage { page: two_lines(), seen: Grouped {}, forgets: false }
+    sp.conform(sp.explore(.{ name: "flow", deadlock: true }), mut real, .{ name: "real page" })
+}
+
+test "each planted slip in the grouping is caught by the promise it breaks" {
+    verify.breaks("details scanned anew", grouping(.ForgetsDetails), kind: .Some(.Custom("a found detail shows again"))).assert_caught()
+    verify.breaks("codes regrouped as text", grouping(.DropsCodes), kind: .Some(.Custom("a code can no longer be picked"))).assert_caught()
+    verify.breaks("silence taken as an answer", grouping(.SilenceUndoes), kind: .Some(.Custom("no answer undid an answer"))).assert_caught()
+    verify.breaks("only told words kept", grouping(.TakesOnlyTold), kind: .Some(.Custom("a word was lost"))).assert_caught()
+    let sp = verify.spec<Grouping, Grouped, News>(Grouping {})
+    let real = RealPage { page: two_lines(), seen: Grouped {}, forgets: true }
+    verify.breaks("the real page forgets", sp.try_conform(sp.explore(.{ name: "flow", deadlock: true }), mut real, .{ name: "real page" }), kind: .Some(.ConformDrift)).assert_caught()
+}

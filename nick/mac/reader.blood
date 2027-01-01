@@ -22,6 +22,7 @@ pub struct Seen {
     pub first: Vec<nick.Line>
     pub lines: Vec<nick.Line>
     pub tables: Vec<Vec<nick.Cell>>
+    pub codes: Vec<nick.Word>
 }
 
 pub struct Post {
@@ -64,7 +65,7 @@ priv fn Post.finish(p: Post, job: Job) needs { Mac, std.tasks.Tasks } {
         .Read { frame, place, pass } => {
             let .Some(seen) = see(frame.display, place, pass) else { return }
             let nodes = nodes_on(frame.display)
-            let page = grouped(nick.Page.read(frame, seen.first, seen.lines, seen.tables), seen.picture, place, nodes)
+            let page = grouped(nick.Page.read(frame, seen.first, seen.lines, seen.tables).with_codes(seen.codes), seen.picture, place, nodes)
             .Page { page, figures: if pass == .Quick { figures_on(page, seen.picture, place) } else { [] }, pass, knows_layout: !nodes.is_empty() }
         }
     }
@@ -82,8 +83,7 @@ priv fn nodes_on(display: u32) -> Vec<nick.Node> needs { Mac } {
 
 priv fn grouped(page: nick.Page, picture: nick.Picture, place: Place, nodes: [nick.Node]) -> nick.Page {
     let unit = std.num.max(place.scale.to_i64(), 1)
-    let things = nick.Things.read(page, nick.shapes_in(picture, unit), page.passages(picture, nodes), nodes, picture.bounds(), unit)
-    page.with_things(things)
+    page.arranged(picture, nodes, unit)
 }
 
 priv fn whole_picture(display: u32, shown: nick.Area, growth: i64) -> Option<nick.Picture> needs { Mac } {
@@ -142,12 +142,13 @@ pub fn see(display: u32, place: Place, pass: nick.Pass) -> Option<Seen> needs { 
     }
     let rooms = picture.rooms(lines)
     let spaced = picture.spaced(rooms.lines)
-    if growth == 1 { return .Some(Seen { picture, first: reading.lines, lines: spaced, tables }) }
+    if growth == 1 { return .Some(Seen { picture, first: reading.lines, lines: spaced, tables, codes: reading.codes.clone() }) }
     .Some(Seen {
         picture: whole_picture(display, place.shown().frame(), 1)?
         first: [l.shrunk(growth) for l in reading.lines]
         lines: [l.shrunk(growth) for l in spaced]
         tables: [[c.shrunk(growth) for c in cells] for cells in tables]
+        codes: [nick.Word { text: c.text.clone(), area: c.area.shrunk(growth) } for c in reading.codes]
     })
 }
 

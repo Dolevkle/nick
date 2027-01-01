@@ -18,9 +18,9 @@ def distance(a, b):
     return row[-1]
 
 
-def words_of(page):
+def words_of(path):
     section, words = "", []
-    for line in open(f"build/audit/pages/{page}.read"):
+    for line in open(path):
         q = line.rstrip("\n").split("\t")
         if q[0] in ("first", "line", "table"):
             section = q[0]
@@ -36,14 +36,14 @@ def was_read(words, box, text):
 
 
 boxes, words = {}, {}
-for path in glob.glob("build/audit/pages/*.truth"):
+for path in glob.glob(f"{sys.argv[1]}/*.truth"):
     page = path.split("/")[-1][:-6]
-    words[page] = words_of(page)
+    words[page] = words_of(f"{path[:-6]}.read")
     for line in open(path):
         q = line.rstrip("\n").split("\t")
         if len(q) == 8:
             boxes[page, q[0], f"{int(float(q[1]))},{int(float(q[2]))}", q[7]] = [float(v) for v in q[3:7]]
-rows = [line.rstrip("\n").split("\t") for path in glob.glob(sys.argv[1] + "/*.tsv") for line in open(path) if line.count("\t") >= 6]
+rows = [line.rstrip("\n").split("\t") for path in glob.glob(f"{sys.argv[2]}/*.tsv") for line in open(path) if line.count("\t") >= 6]
 pages = sorted({r[0] for r in rows})
 held = {p for p in pages if sum(map(ord, p.rsplit("-", 1)[0])) % 4 == 0}
 print(len(pages), "screens,", len({p.rsplit("-", 1)[0] for p in pages}), "sites,", len(held), "screens held back")
