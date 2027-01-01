@@ -60,12 +60,13 @@ priv fn Post.finish(p: Post, job: Job) needs { Mac, std.tasks.Tasks } {
         }
         .Group { page, place, reads } => {
             let .Some(picture) = whole_picture(page.frame().display, place.shown().frame(), 1) else { return }
-            .Grouped { page: grouped(page, picture, place, nodes_on(page.frame().display)), reads }
+            .Grouped { page: with_code(grouped(page, picture, place, nodes_on(page.frame().display)), picture), reads }
         }
         .Read { frame, place, pass } => {
             let .Some(seen) = see(frame.display, place, pass) else { return }
             let nodes = nodes_on(frame.display)
-            let page = grouped(nick.Page.read(frame, seen.first, seen.lines, seen.tables).with_codes(seen.codes), seen.picture, place, nodes)
+            let plain = grouped(nick.Page.read(frame, seen.first, seen.lines, seen.tables).with_codes(seen.codes), seen.picture, place, nodes)
+            let page = if pass == .Close { with_code(plain, seen.picture) } else { plain }
             .Page { page, figures: if pass == .Quick { figures_on(page, seen.picture, place) } else { [] }, pass, knows_layout: !nodes.is_empty() }
         }
     }
@@ -84,6 +85,18 @@ priv fn nodes_on(display: u32) -> Vec<nick.Node> needs { Mac } {
 priv fn grouped(page: nick.Page, picture: nick.Picture, place: Place, nodes: [nick.Node]) -> nick.Page {
     let unit = std.num.max(place.scale.to_i64(), 1)
     page.arranged(picture, nodes, unit)
+}
+
+priv fn with_code(page: nick.Page, picture: nick.Picture) -> nick.Page needs { Mac, std.tasks.Tasks } {
+    let sheets = page.code_sheets(picture)
+    if sheets.is_empty() { page } else { page.with_code_read(picture, read_code(sheets)) }
+}
+
+pub fn read_code(sheets: [nick.CodeSheet]) -> Vec<nick.Word> needs { Mac, std.tasks.Tasks } {
+    let looks = std.tasks.par_map_dynamic(sheets, 1, { s => s.placed(look_at(s.picture, s.picture.bounds()).lines) })
+    let out: Vec<nick.Word> = []
+    for words in looks { for w in words { out.push(w.clone()) } }
+    out
 }
 
 priv fn whole_picture(display: u32, shown: nick.Area, growth: i64) -> Option<nick.Picture> needs { Mac } {

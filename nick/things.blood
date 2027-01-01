@@ -468,7 +468,7 @@ pub fn Things.read(p: Page, shapes: Shapes, passages: [Area], nodes: [Node], who
         for r in l.paragraphs() { texts.push(run_area(l.words, r)) }
     }
     let lettered = strips.len()
-    for cells in p.tables { for c in cells { if !c.text.is_empty() {
+    for cells in p.tables[..p.first_told] { for c in cells { if !c.text.is_empty() {
         strips.push(c.area)
         texts.push(c.area)
     } } }
@@ -544,6 +544,19 @@ priv fn Things.choice(t: Things, at: Pixel) -> Option<Box> {
 pub fn Things.at(t: Things, at: Pixel) -> Option<Area> {
     let b = t.choice(at)?
     .Some(if t.can_see && b.make.is_unseen() { t.tight(b.area, at) } else { b.area })
+}
+
+priv fn is_in_a_row(chip: Area, words: [Area]) -> bool {
+    let has_word = false
+    let has_neighbor = false
+    for w in words { if same_row(chip, w) { if chip.contains(w.middle()) { has_word = true } else { has_neighbor = true } } }
+    has_word && has_neighbor
+}
+
+pub fn Things.is_plain(t: Things, a: Area, words: [Area]) -> bool {
+    let chips = [b.area for b in t.boxes if (b.make == .Small || b.make == .Solid || b.make == .Control) && holds(a, b.area) && !is_same_box(a, b.area, SAME_PICK)]
+    for c in chips { if is_in_a_row(c, words) { return true } }
+    chips.is_empty()
 }
 
 priv fn is_part_of(whole: Area, a: Area) -> bool { whole.clipped(a).size() * 10 >= a.size() * 6 }

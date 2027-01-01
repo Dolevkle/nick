@@ -267,7 +267,7 @@ test "scrolling down inside a code block with a background reaches one word" {
             size = next
             steps += 1
         }
-        size == .Word && steps >= 2
+        picked(page, size, at) == picked(page, .Word, at) && steps >= 2
     }
 }
 

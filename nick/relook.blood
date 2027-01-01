@@ -1,0 +1,214 @@
+namespace nick
+
+priv const TALLEST_SHEET: i64 = 1600
+priv const LOST: i64 = 8
+priv const SWAPPED: i64 = 12
+priv const FARTHEST: i64 = 3
+priv const SURE_MARKS: str = "[](){}=_*"
+
+pub struct CodeSheet {
+    pub picture: Picture
+    priv rows: Vec<Area>
+}
+
+pub fn Page.code_sheets(p: Page, picture: Picture) -> Vec<CodeSheet> {
+    let out: Vec<CodeSheet> = []
+    let rows: Vec<Area> = []
+    let tall: i64 = 0
+    for b in p.blocks { for r in b.rows {
+        let row = r.clipped(picture.bounds())
+        if row.is_empty() { continue }
+        if tall + row.h * 3 > TALLEST_SHEET && !rows.is_empty() {
+            out.push(CodeSheet { picture: picture.spread(rows), rows: rows.clone() })
+            rows = []
+            tall = 0
+        }
+        rows.push(row)
+        tall += row.h * 3
+    } }
+    if !rows.is_empty() { out.push(CodeSheet { picture: picture.spread(rows), rows }) }
+    out
+}
+
+pub fn CodeSheet.placed(s: CodeSheet, lines: [Line]) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let top: i64 = 0
+    for row in s.rows {
+        for l in lines { for w in l.words {
+            let y = w.area.middle().y
+            if y < top || y >= top + row.h * 3 { continue }
+            let area = Area { x: w.area.x - row.h + row.x, y: w.area.y - top - row.h + row.y, ..w.area }
+            out.push(Word { text: w.text.clone(), area: if w.area.h > row.h * 2 { Area { y: row.y, h: row.h, ..area } } else { area } })
+        } }
+        top += row.h * 3
+    }
+    out
+}
+
+pub fn Page.with_code_read(p: Page, picture: Picture, again: [Word]) -> Page {
+    let others = word_areas([b.clone() for b in p.blocks if b.letter == 0])
+    let fresh: Vec<Word> = []
+    for w in again {
+        let is_other = false
+        for a in others { if a.contains(w.area.middle()) { is_other = true } }
+        if !is_other { fresh.push(w.clone()) }
+    }
+    let blocks = [if b.letter == 0 { b.clone() } else { as_drawn(b.read_again(fresh), picture) } for b in p.blocks]
+    let secrets = p.secrets.joined(Secrets.scan([b.clone() for b in blocks if b.letter > 0]))
+    for b in p.blocks {
+        let seen = [Line { area: Area { x: b.area.x, w: b.area.w, ..r }, ..Line.from_words(seen_on(again, r, b.letter)) } for r in b.rows]
+        secrets = secrets.joined(Secrets.scan([Block { lines: [l.clone()], area: l.area } for l in seen]))
+        secrets.search_apart(seen)
+    }
+    Page { secrets, blocks, ..p.clone() }
+}
+
+@derive(Copy)
+priv struct Sign {
+    text: std.text.Char
+    x: i64
+    word: Option<u64>
+    is_sure: bool
+}
+
+@derive(Copy, Eq)
+priv enum Step { Both, First, Second }
+
+priv fn is_in_row(a: Area, row: Area) -> bool { (a.middle().y * 2 - row.y * 2 - row.h).abs() < row.h }
+
+priv fn Block.read_again(b: Block, fresh: [Word]) -> Block {
+    let out = Block { lines: [], area: NOWHERE, ..b.clone() }
+    let is_met: Vec<bool> = [false for _ in b.rows]
+    for l in b.lines {
+        let held = l.clone()
+        for i in 0..b.rows.len() {
+            if is_met[i] || !is_in_row(l.area, b.rows[i]) { continue }
+            is_met[i] = true
+            held = Line { room: l.room, ..Line.from_words(agreed(l.words, seen_on(fresh, b.rows[i], b.letter), b.letter)) }
+            break
+        }
+        out.lines.push(held)
+    }
+    for i in 0..b.rows.len() {
+        let words = if is_met[i] { [] } else { seen_on(fresh, b.rows[i], b.letter) }
+        if !words.is_empty() { out.lines.push(Line.from_words(move words)) }
+    }
+    out.lines.sort_by { x, y => reading_order(x.area, y.area) }
+    for l in out.lines { out.area = out.area.joined(l.area) }
+    out
+}
+
+priv fn seen_on(fresh: [Word], row: Area, letter: i64) -> Vec<Word> {
+    let out = [Word { text: in_code(w.text), area: w.area } for w in fresh if is_in_row(w.area, row) && w.area.middle().x >= row.x - row.h && w.area.middle().x <= row.right() + row.h]
+    out.sort_by { a, b => a.area.x.cmp(b.area.x) }
+    read_once(out, letter)
+}
+
+priv fn signs_in(words: [Word], letter: i64) -> Vec<Sign> {
+    let out: Vec<Sign> = []
+    for k in 0..words.len() {
+        let w = words[k]
+        let n = char_count(w.text)
+        let is_sure = misread_by(w, letter) <= letter
+        let i: i64 = 0
+        for c in w.text.chars() {
+            out.push(Sign { text: c, x: w.area.x * 1000 + (i * 2 + 1) * w.area.w * 500 / n, word: .Some(k), is_sure })
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn unlike(a: Sign, b: Sign, letter: i64) -> i64 {
+    let far = (a.x - b.x).abs() / letter
+    if far > FARTHEST { return LOST * 3 }
+    (if a.text == b.text { 0 } else { SWAPPED }) + far
+}
+
+priv fn steps_through(a: [Sign], b: [Sign], letter: i64) -> Vec<Step> {
+    let wide = b.len() + 1
+    let cost: Vec<i64> = Vec.filled<i64>((a.len() + 1) * wide, 0)
+    for i in 0..a.len() + 1 { for j in 0..wide {
+        cost[i * wide + j] = if i == 0 || j == 0 { (i + j).to_i64() * LOST } else {
+            let both = cost[(i - 1) * wide + j - 1] + unlike(a[i - 1], b[j - 1], letter)
+            std.num.min(both, std.num.min(cost[(i - 1) * wide + j], cost[i * wide + j - 1]) + LOST)
+        }
+    } }
+    let out: Vec<Step> = []
+    let i = a.len()
+    let j = b.len()
+    while i + j > 0 {
+        let now = cost[i * wide + j]
+        if i > 0 && j > 0 && now == cost[(i - 1) * wide + j - 1] + unlike(a[i - 1], b[j - 1], letter) {
+            out.push(.Both)
+            i -= 1
+            j -= 1
+        } else if i > 0 && now == cost[(i - 1) * wide + j] + LOST {
+            out.push(.First)
+            i -= 1
+        } else {
+            out.push(.Second)
+            j -= 1
+        }
+    }
+    out.reverse()
+    out
+}
+
+priv fn agreed(first: [Word], second: [Word], letter: i64) -> Vec<Word> {
+    let a = signs_in(first, letter)
+    let b = signs_in(second, letter)
+    let all: Vec<Sign> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    let shift: i64 = 0
+    for s in steps_through(a, b, letter) {
+        match s {
+            .Both => {
+                shift = a[i].x - b[j].x
+                all.push(Sign { text: if is_sign_of(SURE_MARKS, b[j].text) && !is_sign_of(SURE_MARKS, a[i].text) || b[j].is_sure && !a[i].is_sure { b[j].text } else { a[i].text }, ..a[i] })
+                i += 1
+                j += 1
+            }
+            .First => {
+                all.push(a[i])
+                i += 1
+            }
+            .Second => {
+                if is_plain_sign(b[j].text) { all.push(Sign { x: b[j].x + shift, word: .None, ..b[j] }) }
+                j += 1
+            }
+        }
+    }
+    words_from(all, first, letter)
+}
+
+priv fn words_from(all: [Sign], first: [Word], letter: i64) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let home: Option<u64> = .None
+    for i in 0..all.len() {
+        let l = all[i]
+        let place = if l.word is .Some(k) { first[k].area } else { Area { x: (l.x - letter / 2) / 1000, w: letter / 1000, ..first[0].area } }
+        let is_near = i > 0 && (l.x - all[i - 1].x) * 2 <= letter * 3
+        let is_one = i > 0 && (if l.word.is_some() && home.is_some() { l.word == home } else { is_near })
+        if is_one {
+            let last = out.len() - 1
+            std.text.push_char(mut out[last].text, l.text)
+            out[last].area = out[last].area.joined(place)
+            if l.word.is_some() { home = l.word }
+        } else {
+            let text = ""
+            std.text.push_char(mut text, l.text)
+            out.push(Word { text, area: place })
+            home = l.word
+        }
+    }
+    out
+}
+
+priv fn is_plain_sign(c: std.text.Char) -> bool { c > ' ' && c <= '~' }
+
+priv fn is_sign_of(signs: str, c: std.text.Char) -> bool {
+    for s in signs.chars() { if s == c { return true } }
+    false
+}

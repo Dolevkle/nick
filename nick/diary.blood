@@ -83,6 +83,7 @@ priv fn ItemKind.word(k: ItemKind) -> str {
 priv fn Size.word(s: Size) -> str {
     match s {
         .Whole => "whole"
+        .Row => "row"
         .Thing => "thing"
         .Part => "part"
         .Paragraph => "paragraph"

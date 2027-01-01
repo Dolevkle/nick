@@ -1,6 +1,6 @@
 namespace nick
 
-priv const SIZES: [Size; 7] = [.Whole, .Thing, .Part, .Paragraph, .Sentence, .Line, .Word]
+priv const SIZES: [Size; 8] = [.Whole, .Row, .Thing, .Part, .Paragraph, .Sentence, .Line, .Word]
 
 priv fn sent(page: Page, item: Item, p: Picture) -> Option<Grab> {
     let area = item.area.clipped(p.bounds())
@@ -267,5 +267,145 @@ test "a detail broken anywhere by the edge of a chat bubble is hidden in words a
         let rest = told_by(g).replace(HIDDEN, "").replace(" ", "")
         let is_whole_hidden = if is_card { digits_in(std.bytes.of_str(rest)).is_empty() } else { !rest.contains("@") && !rest.contains(host) }
         is_whole_hidden && g.hidden() == 1
+    }
+}
+
+test "a private detail in a table or in code that an app tells is hidden at every size, also when only the second look reads it" {
+    verify.property(seed: 909, trials: 8) { mut t =>
+        let p = paper()
+        let secret = "${draw_word(mut t)}@example.com"
+        if t.bool() {
+            let d = draw_told_table(mut t, t.bool(), 3)
+            let at = t.pick(d.lines.len())
+            let place = d.lines[at].area
+            d.lines[at] = row(place.x, place.y, secret)
+            let page = card_with(d.lines, d.nodes, Area { x: 20, y: 20, w: 560, h: 340 }, mut p)
+            return is_kept(mut t, page, p, d.nodes[1].area, ["example.com"], [d.lines[at].area])
+        }
+        let code = draw_script(mut t, 40, 40)
+        let at = t.pick(code.lines.len())
+        let was = code.lines[at].words.clone()
+        let hot = Word { text: secret.clone(), area: Area { w: secret.len().to_i64() * GLYPH - 1, ..was[0].area } }
+        let first = [l.clone() for l in code.lines]
+        first[at] = Line.from_words([if t.bool() { hot.clone() } else { Word { text: hot.text.replace("@", "a"), area: hot.area } }])
+        paint(mut p, hot.area, 201, 2, 3)
+        let page = with_things_on(p, first, rooted(code.nodes)).with_code_read(p, [hot.clone()])
+        let hidden: Vec<Area> = if page.code_sheets(p).is_empty() { [] } else { [hot.area] }
+        is_kept(mut t, page, p, Area { x: 40, y: 40, w: 300, h: 200 }, ["@example"], hidden)
+    }
+}
+
+test "an address that breaks over two rows of code is hidden when only the second look reads its first half" {
+    verify.property(seed: 911, trials: 60) { mut t =>
+        let code = draw_script(mut t, 40, 40)
+        let at = t.pick(code.lines.len() - 1)
+        let halves: [str; 2] = ["${draw_word(mut t)}@", "example.com"]
+        let first = [l.clone() for l in code.lines]
+        let again: Vec<Word> = []
+        for i in 0..2u64 {
+            let area = Area { w: halves[i].len().to_i64() * GLYPH - 1, ..code.lines[at + i].words[0].area }
+            again.push(Word { text: halves[i].clone(), area })
+            first[at + i] = Line.from_words([Word { text: halves[i].replace("@", "Q"), area }])
+        }
+        let page = with_things_on(paper(), first, rooted(code.nodes))
+        for w in again { if code_rows_at(page, w.area.middle()) != 1 { return true } }
+        let found = page.with_code_read(paper(), again).secrets()
+        for w in again { if found.count_in(w.area) == 0 { return false } }
+        true
+    }
+}
+
+priv fn code_rows_at(page: Page, at: Pixel) -> u64 {
+    let n: u64 = 0
+    for b in page.blocks { for r in b.rows { if r.contains(at) { n += 1 } } }
+    n
+}
+
+priv fn half_read(mut t: std.Tape, words: [Word]) -> Vec<Word> {
+    let out: Vec<Word> = []
+    for w in words {
+        let worse = ["a", "(", "Q"][t.pick(3)]
+        if t.pick(4) > 0 { out.push(Word { text: w.text.replace("@", worse), area: w.area }) }
+    }
+    out
+}
+
+test "an address in a row of code stays hidden, whatever each of two looks misses in that row" {
+    let p = stage(SCREEN.w, 260)
+    verify.property(seed: 912, trials: 300) { mut t =>
+        let code = draw_script(mut t, 40, 40)
+        let at = t.pick(code.lines.len())
+        let parts = ["let", "sail", "example", "jane", "//", "com", "wait(tide);", "mail(\"jane.doe@example.com\")"]
+        let text = std.text.join([parts[if i == 2 { 7 } else { t.pick(7) }].clone() for i in 0..5u64], [" ", "    "][t.pick(2)])
+        let y = code.lines[at].area.y
+        let real = words_in_code(text, 40, y)
+        let nodes: Vec<Node> = [n for n in code.nodes if n.role != .Text || n.area.y != y]
+        for w in real { nodes.push(node_on(.Text, 2, Area { w: w.area.w + 1, ..w.area })) }
+        let first = [l.clone() for l in code.lines]
+        first[at] = Line.from_words(half_read(mut t, real))
+        if first[at].words.is_empty() { return true }
+        let again = half_read(mut t, [w.clone() for w in real if !w.text.contains("@")])
+        for w in real { if w.text.contains("@") { again.push(w.clone()) } }
+        let page = with_things_on(p, first, rooted(nodes))
+        if page.code_sheets(p).is_empty() { return true }
+        let all = said_at(page.with_code_read(p, again), .Whole, first[at].words[0].area.middle())
+        !all.contains("example.com") && !all.contains("jane.doe")
+    }
+}
+
+test "of two details in one cell, the one a later reading gets wrong stays hidden" {
+    verify.property(seed: 913, trials: 40) { mut t =>
+        let d = draw_told_table(mut t, false, 3)
+        let at = t.pick(d.lines.len())
+        let place = d.lines[at].area
+        let names = [draw_word(mut t), draw_word(mut t)]
+        let wrong = t.pick(2)
+        let sharp = [d.lines[i].clone() for i in 0..d.lines.len() if i != at]
+        let blurry = [l.clone() for l in sharp]
+        for i in 0..2u64 {
+            let y = place.y - 4 + i.to_i64() * 14
+            sharp.push(Line.from_words([Word { text: "${names[i]}$i@example.com", area: Area { x: place.x, y, w: 80, h: 12 } }]))
+            blurry.push(Line.from_words([Word { text: "${names[i]}$i${if i == wrong { "(a)" } else { "@" }}example.com", area: Area { x: place.x, y, w: 80, h: 12 } }]))
+        }
+        let late = with_things_on(paper(), blurry, d.nodes).still_hiding(with_things_on(paper(), sharp, d.nodes))
+        for size in SIZES { if said_at(late, size, place.middle()).contains("${names[wrong]}$wrong") { return false } }
+        true
+    }
+}
+
+test "an address in one cell hides that cell and no other" {
+    verify.property(seed: 914, trials: 60) { mut t =>
+        let d = draw_told_table(mut t, t.bool(), 3)
+        let r = t.pick(d.cells.len())
+        let c = t.pick(d.cells[r].len())
+        let lines = [if d.cells[r][c].contains(l.area.middle()) { row(l.area.x, l.area.y, "a@b.com") } else { l.clone() } for l in d.lines]
+        d.texts[r][c] = HIDDEN.clone()
+        is_answered(d, with_things_on(paper(), lines, d.nodes))
+    }
+}
+
+priv const CELL_ROWS: [str; 9] = ["jane@example.com", "bert@", "example.org", "jane.doe@exam", "ple.com", "4111 1111 1111 1111", "4111 1111", "@example.net", "Oslo now"]
+
+test "a word that either reading hides never shows in a cell, whatever else the cell holds" {
+    verify.property(seed: 915, trials: 200) { mut t =>
+        let d = draw_told_table(mut t, false, 3)
+        let sharp: Vec<Line> = []
+        let blurry: Vec<Line> = []
+        for cells in d.cells { for a in cells { for k in 0..1 + t.pick(2).to_i64() {
+            let words: Vec<Word> = []
+            for part in CELL_ROWS[t.pick(9)].split(" ") { words.push(Word { text: part.clone(), area: Area { x: a.x + 6 + words.len().to_i64() * 24, y: a.y + 2 + k * 14, w: 22, h: 12 } }) }
+            let worse = [Word { text: w.text.replace("@", "Q").replace("1111", "111"), area: w.area } for w in words]
+            let is_late = t.bool()
+            sharp.push(Line.from_words(if is_late { worse.clone() } else { words.clone() }))
+            blurry.push(Line.from_words(if is_late && t.bool() { words } else { worse }))
+        } } }
+        let plain = Page.read(FRAME, sharp, blurry, [])
+        let page = plain.with_flows(d.nodes, 1)
+        for i in page.first_told..page.tables.len() { for k in 0..page.tables[i].len() {
+            let .Some(g) = Grab.from_table(page, i, .Cell { index: k.to_u32() }) else { continue }
+            let said = told_by(g).replace("\n", " ").split(" ")
+            for l in blurry { for w in l.words { if page.tables[i][k].area.contains(w.area.middle()) && plain.secrets().count_in(w.area) > 0 && said.contains(w.text) { return false } } }
+        } }
+        true
     }
 }

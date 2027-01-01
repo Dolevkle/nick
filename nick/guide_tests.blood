@@ -46,7 +46,7 @@ priv fn hinted(story: [Told]) -> Hint {
                 left = 0.0
             }
             .Moved { on, size } => {
-                aim = if on is .Some(item) { .Take { kind: item.kind, size: if item.part is .Cell { .. } { .Word } else if item.part is .Row { .. } { .Line } else { size }, can_narrow: true } } else { .Point }
+                aim = if on is .Some(item) { .Take { kind: item.kind, size: if item.part is .Cell { .. } { .Word } else if item.part is .Row { .. } { .Row } else { size }, can_narrow: true } } else { .Point }
                 bare = 0.0
                 if left <= 0.0 && said != .Waiting && said != .Holding { said = .Quiet }
             }

@@ -1,0 +1,230 @@
+namespace nick
+
+priv const SAME_EDGE: i64 = 4
+priv const LEAST_KEPT: i64 = 60
+
+@derive(Copy)
+priv struct Seat {
+    table: u64
+    row: u64
+    area: Area
+}
+
+priv fn seats_of(nodes: [Node]) -> Vec<Seat> {
+    let out: Vec<Seat> = []
+    let path: Vec<u64> = []
+    for i in 0..nodes.len() {
+        while !path.is_empty() && nodes[path[path.len() - 1]].depth >= nodes[i].depth { path.truncate(path.len() - 1) }
+        if nodes[i].role == .Cell && home_of(nodes, path) is .Some(home) { out.push(Seat { table: home.0, row: home.1, area: nodes[i].area }) }
+        path.push(i)
+    }
+    out
+}
+
+priv fn home_of(nodes: [Node], path: [u64]) -> Option<(u64, u64)> {
+    let row: Option<u64> = .None
+    for k in 0..path.len() {
+        let i = path[path.len() - 1 - k]
+        match nodes[i].role {
+            .Row => if row.is_none() { row = .Some(i) }
+            .List => return if row is .Some(r) { .Some((i, r)) } else { .None }
+            .Cell => return .None
+            .Group | .Control | .Link | .Picture | .Text | .Secret => {}
+        }
+    }
+    .None
+}
+
+priv fn edges_of(at: [i64], room: i64) -> Vec<i64> {
+    let sorted = at.to_vec()
+    sorted.sort()
+    let out: Vec<i64> = []
+    for n in sorted { if out.is_empty() || n - out[out.len() - 1] > room { out.push(n) } }
+    out
+}
+
+priv fn seat_in(edges: [i64], from: i64, to: i64, room: i64) -> (u64, u64) {
+    let first: u64 = 0
+    let count: u64 = 0
+    for i in 0..edges.len() {
+        if edges[i] <= from + room { first = i }
+        if edges[i] > from + room && edges[i] < to - room { count += 1 }
+    }
+    (first, count + 1)
+}
+
+priv fn has_stack(seats: [Seat], room: i64) -> bool {
+    for i in 1..seats.len() {
+        let a = seats[i - 1]
+        let b = seats[i]
+        if a.row == b.row && (a.area.x - b.area.x).abs() <= room && b.area.y >= a.area.bottom() - room { return true }
+    }
+    false
+}
+
+priv fn cells_from(seats: [Seat], room: i64) -> Vec<Cell> {
+    let across = edges_of([s.area.x for s in seats], room)
+    let rows: Vec<u64> = []
+    let tops: Vec<i64> = []
+    for s in seats {
+        if rows.is_empty() || rows[rows.len() - 1] != s.row {
+            rows.push(s.row)
+            tops.push(s.area.y)
+        }
+        tops[tops.len() - 1] = std.num.min(tops[tops.len() - 1], s.area.y)
+    }
+    let out: Vec<Cell> = []
+    let row: u64 = 0
+    let is_stacked = has_stack(seats, room)
+    for i in 0..seats.len() {
+        let s = seats[i]
+        if rows[row] != s.row { row += 1 }
+        if is_stacked {
+            let column = if i > 0 && seats[i - 1].row == s.row { out[i - 1].column + 1 } else { 0 }
+            out.push(Cell { text: "", row, column, row_span: 1, column_span: 1, area: s.area })
+            continue
+        }
+        let (column, column_span) = seat_in(across, s.area.x, s.area.right(), room)
+        let (_, row_span) = seat_in(tops, s.area.y, s.area.bottom(), room)
+        out.push(Cell { text: "", row, column, row_span, column_span, area: s.area })
+    }
+    out
+}
+
+priv fn fits(cells: [Cell], words: [Area]) -> bool {
+    let whole: i64 = 0
+    let cut: i64 = 0
+    let spoken: u64 = 0
+    let first: Option<u64> = .None
+    let has_columns = false
+    for c in cells {
+        let is_spoken = false
+        for w in words {
+            if !c.area.contains(w.middle()) { continue }
+            is_spoken = true
+            if c.area.clipped(w).size() * 100 >= w.size() * LEAST_KEPT { whole += 1 } else { cut += 1 }
+        }
+        if !is_spoken { continue }
+        spoken += 1
+        if first is .Some(column) && column != c.column { has_columns = true }
+        first = .Some(c.column)
+    }
+    spoken > 1 && has_columns && cut * 3 <= whole
+}
+
+priv fn grids_told(nodes: [Node], words: [Area], unit: i64) -> Vec<Vec<Cell>> {
+    let seats = seats_of(nodes)
+    let tables: Vec<u64> = []
+    for s in seats { if !is_among(tables, s.table) { tables.push(s.table) } }
+    let out: Vec<Vec<Cell>> = []
+    for t in tables {
+        let cells = cells_from([s for s in seats if s.table == t], unit * SAME_EDGE)
+        if fits(cells, words) { out.push(cells) }
+    }
+    out
+}
+
+priv fn cut_in(w: Word, at: i64) -> [Word; 2] {
+    let n = char_count(w.text)
+    let most = ((at - w.area.x) * n + w.area.w / 2) / w.area.w
+    let parts: [str; 2] = ["", ""]
+    let i: i64 = 0
+    for c in w.text.chars() {
+        std.text.push_char(mut parts[if i < most { 0 } else { 1 }], c)
+        i += 1
+    }
+    [
+        Word { text: parts[0].clone(), area: Area { w: at - w.area.x, ..w.area } },
+        Word { text: parts[1].clone(), area: Area { x: at, w: w.area.right() - at, ..w.area } },
+    ]
+}
+
+priv fn border_in(grids: [Vec<Cell>], a: Area) -> Option<i64> {
+    if a.is_empty() { return .None }
+    let y = a.middle().y
+    for cells in grids { for c in cells {
+        let at = c.area.x
+        if y < c.area.y || y >= c.area.bottom() || (at - a.x) * 10 < a.w * 3 || (a.right() - at) * 10 < a.w * 3 { continue }
+        if is_in_cell(grids, Pixel { x: a.x, y }) { return .Some(at) }
+    } }
+    .None
+}
+
+priv fn cut_words(words: [Word], grids: [Vec<Cell>]) -> Vec<Word> {
+    let out: Vec<Word> = []
+    for w in words {
+        let at: Option<i64> = if char_count(w.text) > 3 { border_in(grids, w.area) } else { .None }
+        if at is .Some(x) { for part in cut_in(w, x) { if !part.text.is_empty() { out.push(part.clone()) } } } else { out.push(w.clone()) }
+    }
+    out
+}
+
+priv fn cut_at_borders(blocks: [Block], grids: [Vec<Cell>]) -> Vec<Block> {
+    [Block { lines: [Line { words: cut_words(l.words, grids), ..l.clone() } for l in b.lines], ..b.clone() } for b in blocks]
+}
+
+priv fn drawn_over(nodes: [Node], held: [Vec<u64>], words: [Word], grids: [Vec<Cell>]) -> Vec<bool> {
+    let out: Vec<bool> = [false for _ in words]
+    let inside: Option<u32> = .None
+    for i in 0..nodes.len() {
+        if inside is .Some(depth) && nodes[i].depth <= depth { inside = .None }
+        if inside.is_none() && nodes[i].role == .Cell { inside = .Some(nodes[i].depth) }
+        if inside.is_some() { continue }
+        for k in held[i] { if is_in_cell(grids, words[k].area.middle()) { out[k] = true } }
+    }
+    out
+}
+
+priv fn is_in_cell(grids: [Vec<Cell>], at: Pixel) -> bool {
+    for cells in grids { for c in cells { if c.area.contains(at) { return true } } }
+    false
+}
+
+priv fn meets(grids: [Vec<Cell>], cells: [Cell]) -> bool {
+    for c in cells { if !c.text.is_empty() && is_in_cell(grids, c.area.middle()) { return true } }
+    false
+}
+
+priv fn said_by(b: Block) -> str {
+    let layout = b.layout()
+    let text = ""
+    for i in 0..layout.words.len() {
+        if i > 0 { text.push(layout.gap_before(i, false)) }
+        text.push(word_text(layout, i))
+    }
+    text
+}
+
+priv fn read_apart(lines: [Line], cell: Area) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for l in lines {
+        let words: Vec<Word> = []
+        for w in l.words {
+            if !cell.contains(w.area.middle()) { continue }
+            let is_twice = false
+            for known in out { for k in known.words { if is_read_twice(k.area, w.area) { is_twice = true } } }
+            for k in words { if is_read_twice(k.area, w.area) { is_twice = true } }
+            if is_twice { continue }
+            if !words.is_empty() && !same_row(words[words.len() - 1].area, w.area) {
+                out.push(Line { room: l.room, ..Line.from_words(std.mem.take(mut words)) })
+            }
+            words.push(w.clone())
+        }
+        if !words.is_empty() { out.push(Line { room: l.room, ..Line.from_words(move words) }) }
+    }
+    out.sort_by { a, b => reading_order(a.area, b.area) }
+    out
+}
+
+priv fn is_read_twice(a: Area, b: Area) -> bool {
+    overlap(a.x, a.right(), b.x, b.right()) * 2 > std.num.min(a.w, b.w) && overlap(a.y, a.bottom(), b.y, b.bottom()) * 5 > std.num.min(a.h, b.h) * 3
+}
+
+priv fn worded(cells: [Cell], lines: [Line]) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    for c in cells {
+        let held = written_in(read_apart(lines, c.area), c.area)
+        out.push(if held is .Some(b) { Cell { text: said_by(b), ..c.clone() } } else { c.clone() })
+    }
+    out
+}

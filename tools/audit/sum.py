@@ -2,7 +2,7 @@ import collections
 import glob
 import sys
 
-KINDS = ["word", "line-prose", "line-single", "line-code", "sentence", "whole-prose", "whole-single", "cell", "row", "picture"]
+KINDS = ["word", "line-prose", "line-single", "line-code", "line-mono", "sentence", "whole-prose", "whole-single", "whole-code", "cell", "loose-cell", "row", "picture"]
 
 
 def bare(text):

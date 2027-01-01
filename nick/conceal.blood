@@ -34,6 +34,28 @@ pub fn Picture.stacked(p: Picture, areas: [Area]) -> Picture {
     out
 }
 
+pub fn Picture.spread(p: Picture, rows: [Area]) -> Picture {
+    let wide: i64 = 0
+    let tall: i64 = 0
+    for a in rows {
+        wide = std.num.max(wide, a.w + a.h * 2)
+        tall += a.h * 3
+    }
+    let out = Picture.blank(wide, tall)
+    let top: i64 = 0
+    for a in rows {
+        let paper = offset_of(p, a.x, a.y)
+        for y in top..top + a.h * 3 { for x in 0..wide { for c in 0..4 { out.rgba[offset_of(out, x, y) + c] = p.rgba[paper + c] } } }
+        for y in 0..a.h {
+            let from = offset_of(p, a.x, a.y + y)
+            let to = offset_of(out, a.h, top + a.h + y)
+            for i in 0..(a.w * 4).to_u64() { out.rgba[to + i] = p.rgba[from + i] }
+        }
+        top += a.h * 3
+    }
+    out
+}
+
 priv fn offset_of(p: Picture, x: i64, y: i64) -> u64 { ((y * p.width + x) * 4).to_u64() }
 
 priv fn ring_color(p: Picture, a: Area) -> (u64, u64, u64) {

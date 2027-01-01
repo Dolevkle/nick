@@ -44,7 +44,7 @@ priv fn Guide.is_waiting(g: Guide) -> bool { g.message == .Waiting || g.message 
 priv fn Item.held_as(i: Item, size: Size) -> Size {
     match i.part {
         .Cell { .. } => .Word
-        .Row { .. } => .Line
+        .Row { .. } => .Row
         .Whole | .Words { .. } => size
     }
 }
@@ -99,10 +99,10 @@ priv fn named(kind: ItemKind, size: Size) -> str {
         (.Text, .Whole) => "all of this text"
         (.Text, .Thing) | (.Text, .Part) | (.Text, .Paragraph) => "this text"
         (.Text, .Sentence) => "this sentence"
-        (.Text, .Line) => "this line"
+        (.Text, .Line) | (.Text, .Row) => "this line"
         (.Text, .Word) => "this word"
         (.Table, .Whole) | (.Table, .Thing) | (.Table, .Part) | (.Table, .Paragraph) => "this table"
-        (.Table, .Sentence) | (.Table, .Line) => "this row"
+        (.Table, .Sentence) | (.Table, .Line) | (.Table, .Row) => "this row"
         (.Table, .Word) => "this cell"
     }
 }
@@ -111,7 +111,7 @@ priv fn scrolling(kind: ItemKind, size: Size, can_narrow: bool) -> str {
     if !can_narrow || kind == .Object { return "" }
     match size {
         .Whole => "  ·  Scroll down for less"
-        .Thing | .Part | .Paragraph | .Sentence | .Line => "  ·  Scroll for more or less"
+        .Row | .Thing | .Part | .Paragraph | .Sentence | .Line => "  ·  Scroll for more or less"
         .Word => "  ·  Scroll up for more"
     }
 }
