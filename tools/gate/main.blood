@@ -6,9 +6,10 @@ priv const STEPS: [(str, str); 3] = [
     ("test", "property, model and contract tests"),
 ]
 
-priv const SHELL_STEPS: [(str, str); 2] = [
+priv const SHELL_STEPS: [(str, str); 3] = [
     ("tools/build.sh", "native code and the app build"),
     ("tools/keeps_approval.sh", "one approval lasts for the next build, and a stranger cannot use it"),
+    ("tools/pack.sh", "the download holds a signed app that runs on other Macs"),
 ]
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {

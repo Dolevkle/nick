@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
 app=$1
+if [ -n "$NICK_DEVELOPER_ID" ]; then
+  codesign -s "$NICK_DEVELOPER_ID" --timestamp -o runtime -f "$app"
+  exit
+fi
 home=${NICK_SIGNING:-$HOME/Library/Application Support/Nick/signing}
 around=$(dirname "$home")
 if [ -d "$around" ]; then find "$around" -maxdepth 1 -type d -name 'half-made.*' -mmin +10 -exec rm -rf {} +; fi
@@ -30,10 +34,13 @@ if [ ! -d "$home" ]; then
   fi
   rm -rf "$home/$(basename "$new")"
 fi
-{
-  security unlock-keychain -p "$(cat "$home/password")" "$home/nick.keychain" &&
-    codesign -s "$(cat "$home/identity")" --keychain "$home/nick.keychain" -o runtime -f "$app"
-} 2>/dev/null || {
+mkdir -p "$home/Library/Preferences"
+why=$({
+  HOME=$home security list-keychains -d user -s "$home/nick.keychain" &&
+    security unlock-keychain -p "$(cat "$home/password")" "$home/nick.keychain" &&
+    HOME=$home codesign -s "$(cat "$home/identity")" --keychain "$home/nick.keychain" -o runtime -f "$app"
+} 2>&1) || {
+  echo "$why"
   echo "Nick could not be signed with $home. A new key means approving Nick again, so it is not replaced for you."
   exit 1
 }

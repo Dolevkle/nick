@@ -11,3 +11,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: tools/setup.sh
       - run: PATH="$HOME/.blood/bin:$PATH" blood run gate.main
+      - run: tools/opens.sh

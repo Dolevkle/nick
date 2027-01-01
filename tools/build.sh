@@ -13,6 +13,8 @@ if [ ! -f "$lib/libnickread.a" ] || [ "$swift" -nt "$lib/libnickread.a" ] || [ n
     -import-objc-header nick/mac/native/edge.h -module-name NickRead "$swift" -o "$lib/libnickread.a"
 fi
 cp apps/nick-app/Info.plist "$new/Nick.app/Contents/Info.plist"
+version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$new/Nick.app/Contents/Info.plist")
+/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $version" "$new/Nick.app/Contents/Info.plist"
 cp assets/AppIcon.icns LICENSE THIRD-PARTY.md "$new/Nick.app/Contents/Resources/"
 blood build nick_app.main --release -o "$new/Nick.app/Contents/MacOS/nick"
 tools/sign.sh "$new/Nick.app"

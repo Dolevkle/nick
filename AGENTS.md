@@ -52,6 +52,7 @@ Put a decision in `nick`, even a small one, so a test can reach it without a scr
 | Slow code | `blood guide perf` |
 | A refusal you do not understand | `blood guide traps` |
 
+[docs/release.md](docs/release.md) says how to make a release. Only the owner publishes one.
 [docs/rules.md](docs/rules.md) lists each rule and what enforces it.
 [docs/design.md](docs/design.md) explains the shape of the code and the choices behind it.
 [docs/study/README.md](docs/study/README.md) is the test with people who have never seen Nick.
