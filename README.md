@@ -10,7 +10,7 @@ Nick reads what is on the screen, so it also works where you cannot select anyth
 picture, a scan, a video call. It is written in [Blood](https://github.com/anomalyco/blood).
 
 > [!NOTE]
-> Nick is an early version. Apple has not checked it yet, so macOS asks you to allow it once.
+> Nick is an early version. There is no download yet, so you build it yourself.
 
 ## Use it
 
@@ -37,21 +37,9 @@ picture, a scan, a video call. It is written in [Blood](https://github.com/anoma
 > Nick can miss a private detail, for example a card number split over three far lines. Look at what you
 > took before you share it.
 
-## Install it
+## Build it
 
-You need a Mac with Apple silicon and macOS 26 or later.
-
-1. Download [Nick.dmg](https://github.com/Dolevkle/nick/releases/latest/download/Nick.dmg) and open it.
-2. Drag Nick to Applications, then open it from there.
-3. macOS blocks it the first time, because Apple has not checked Nick yet. Open **System Settings**, **Privacy &
-   Security**, scroll down and press **Open Anyway**.
-4. Allow Screen Recording when macOS asks. Nick needs it to take the picture.
-
-To remove Nick, quit it from its menu and drag it to the Trash.
-
-## Build it yourself
-
-You also need Xcode.
+You need a Mac with Apple silicon, macOS 26 or later, and Xcode.
 
 ```sh
 tools/setup.sh

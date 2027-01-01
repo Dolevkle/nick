@@ -1,6 +1,6 @@
 # Releasing Nick
 
-People download `Nick.dmg` from GitHub. You make it on your own Mac, so the signing key never leaves it.
+A release puts `Nick.dmg` on GitHub for people to download. You make it on your own Mac, so the signing key never leaves it.
 
 ## Make a release
 
@@ -8,9 +8,30 @@ People download `Nick.dmg` from GitHub. You make it on your own Mac, so the sign
 2. Merge that to `main`, then run `git switch main && git pull`.
 3. Run `tools/release.sh`. It runs every check, builds the app, packs it and makes a draft release on GitHub.
 4. Download the DMG from the draft, install it, and freeze and grab once.
-5. Press **Publish release**. The link in the README always leads to the newest published release.
+5. Press **Publish release**.
 
 The script stops if something is not committed, if you are not on GitHub's `main`, or if the version exists already.
+
+## Before the first release
+
+There is no release yet, and the README says so. Put this in the README, above **Build it**, and take out the note that
+there is no download:
+
+```md
+## Install it
+
+You need a Mac with Apple silicon and macOS 26 or later.
+
+1. Download [Nick.dmg](https://github.com/Dolevkle/nick/releases/latest/download/Nick.dmg) and open it.
+2. Drag Nick to Applications, then open it from there.
+3. macOS blocks it the first time, because Apple has not checked Nick. Open **System Settings**, **Privacy &
+   Security**, scroll down and press **Open Anyway**.
+4. Allow Screen Recording when macOS asks. Nick needs it to take the picture.
+
+To remove Nick, quit it from its menu and drag it to the Trash.
+```
+
+The link always leads to the newest published release.
 
 ## Let Apple check it
 
@@ -23,8 +44,8 @@ Without this, macOS blocks Nick until the person presses **Open Anyway**. You ne
    keychain under the name `nick`.
 
 `tools/release.sh` finds the certificate by itself. It then signs with it, sends the DMG to Apple, waits for the answer
-and attaches it. The DMG holds only the app, and nothing from your screen. Afterwards, remove the **Open Anyway** step
-from the README.
+and attaches it. The DMG holds only the app, and nothing from your screen. Afterwards, leave the **Open Anyway** step
+out of the README.
 
 The first release with that certificate has a new identity. Everyone has to approve Screen Recording once more, and you
 do too. Joining before the first release avoids that.
