@@ -231,6 +231,8 @@ exact build. The next build is then a stranger, while System Settings still show
 
 `tools/sign.sh` signs every build with one certificate, made on this Mac the first time. The key sits in a keychain of its
 own in `~/Library/Application Support/Nick/signing`, outside the repo and outside the list of keychains macOS searches.
+On macOS 26, `codesign` finds a key only in a listed keychain. So the script gives `codesign` a list of its own, kept in
+the same folder, and your list stays as it is.
 If the key is damaged, the build stops and keeps the last good app. `tools/build.sh` swaps a new app in only after it is
 signed. If the folder is gone, the build makes a new key and says that Nick needs one more approval.
 
